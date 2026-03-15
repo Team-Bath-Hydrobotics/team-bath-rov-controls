@@ -2,14 +2,18 @@
 #include "MS5837.h"
 #include <Wire.h>
 
-#define SENSOR_ADDR 0x76
-#define CMD_RESET 0x1E
-#define CMD_CONVERT_D1 0x48
-#define CMD_CONVERT_D2 0x58
-#define CMD_ADC_READ 0x00
-uint16_t C[7];
 // ── Ring buffer for offline storage ───────────────────────
 #define BUFFER_SIZE 300  // 5 minutes at 1hz
+MS5837 sensor;
+float MAX_VELOCITY = 0.2; // max velocity in m/s, for clamping PID output
+float MIN_VELOCITY = -0.25; // min velocity in m/s, for clamping PID output
+float NEUTRAL_BOUYANCY_MASS = 5.25; // mass in kg that achieves neutral bouyancy, for feedforward term in water flow PID
+float MAX_MASS = 0.25; // max mass in kg the water bag can hold, for clamping PID output
+float MAX_FLOW_RATE = 0.00067; // kg/s, max flow rate of the pump, for clamping PID output
+float targetDepth = 0.0; // metres
+bool targetDepthReceived = false; // flag to check if target depth has been received
+float currentWaterMass = 0.0; // current mass of water in the bag, for feedforward term in water flow PID
+unsigned long controlLastTime = 0; // last time the control loop ran, for timing the PID loop
 
 struct DataPoint {
   uint32_t timestamp;
@@ -67,70 +71,59 @@ void setup() {
   server.setNoDelay(true); // prevents buffering issues on ESP32
   Serial.println("TCP server started");
 
-  // ---- I2C + Pressure Sensor ----
   Wire.begin();
-
-  Wire.beginTransmission(SENSOR_ADDR);
-  Wire.write(CMD_RESET);
-  Wire.endTransmission();
-  delay(10);
-
-  readPROM();
-
-  Serial.println("PROM:");
-  for (int i = 0; i < 7; i++) {
-    Serial.println(C[i]);
-  }
-}
-
-void testSequence() {
-
-  unsigned long currentTime = millis();
-
-  switch (step) {
-    case 0: // Pump in 20 sec
-    //write pump to go in one direction, check this before testing in water, if opposite, swap A3 to low and A2 to high 
-    //swap A3 to high and A2 to low in the second case for when the pump swaps direction
-    //do similar swaps in loop function below where i have marked
-      digitalWrite(A3, HIGH);
-      digitalWrite(A2, LOW);
-
-      if (currentTime - stepStartTime >= 20000) {
-        step = 1;
-        stepStartTime = currentTime;
-      }
-      break;
-    case 1: // Wait 5 sec
-      digitalWrite(A3, LOW);
-      digitalWrite(A2, LOW);
-
-      if (currentTime - stepStartTime >= 5000) {
-        step = 2;
-        stepStartTime = currentTime;
-      }
-      break;
-    case 2: //pump in opposite direction to first test case to pump water out
-      digitalWrite(A3, LOW);
-      digitalWrite(A2, HIGH);
-
-      if (currentTime - stepStartTime >= 20000) {
-        stopSequence();
-      }
-      break;
-  }
-}
-
-//sequence to stop the test midway
-void stopSequence() {
-  digitalWrite(A3, LOW);
-  digitalWrite(A2, LOW);
-  sequenceRunning = false;
-  step = 0;
+  sensor.init();
+  sensor.setFluidDensity(1029); // Seawater, 997 for freshwater
 }
 
 void loop() {
   static String msgBuffer = "";
+  initClient(client, msgBuffer);
+  readMessages(client, msgBuffer);
+  // Process message if any data is in buffer
+  if (msgBuffer.length() > 0) {
+    processMessages(msgBuffer);
+  }
+  // Control the pump continuously
+  if (sequenceRunning) {
+    controlSequence();
+  } else if (pumpIn) {
+    //swap high with low and vice versa if the pump is pumping out instead of in
+    digitalWrite(A3, HIGH);
+    digitalWrite(A2, LOW);
 
+  //if the time since starting the pump sequence and current time is greater than the duration of the manual control, then stop the pumps
+    if (millis() - manualStartTime >= MANUAL_DURATION) {
+      pumpIn = false;
+      digitalWrite(A3, LOW);
+      digitalWrite(A2, LOW);
+      Serial.println("Pump in complete");
+    }
+  } else if (pumpOut) {
+    //swap high with low and vice versa if the pump is pumping in instead of out
+    digitalWrite(A3, LOW);
+    digitalWrite(A2, HIGH);
+
+    //if the time since starting the pump sequence and current time is greater than the duration of the manual control, then stop the pumps
+    if (millis() - manualStartTime >= MANUAL_DURATION) {
+      pumpOut = false;
+      digitalWrite(A3, LOW);
+      digitalWrite(A2, LOW);
+      Serial.println("Pump out complete");
+    }
+  } else {
+    digitalWrite(A3, LOW);
+    digitalWrite(A2, LOW);
+  }
+  // read pressure telemetry at 20hz - only when not running test sequence to avoid interference
+  if (!sequenceRunning && readPressureData && millis() - lastPressure > 50){
+    lastPressure = millis();
+    sensor.read();
+    sendTelemetry(sensor.temperature(), sensor.pressure(), sensor.depth());
+  }
+}
+
+void initClient(WiFiClient& client, String& msgBuffer){
   // Accept new client only if none is connected
   if (!client.connected()) {
     // Clean up old connection if there was one
@@ -147,9 +140,6 @@ void loop() {
       Serial.println("Client connected!");
       client.println("Connected to ESP32");
       dumpBuffer();  // send any stored data first
-      for (int i = 0; i < 7; i++) {
-        client.println(C[i]);
-      }
     } else {
       static unsigned long lastPrint = 0;
       if (millis() - lastPrint > 2000) {
@@ -160,7 +150,9 @@ void loop() {
       }
     }
   }
+}
 
+void readMessages(WiFiClient& client, String& msgBuffer){
   // Read incoming data from client (non-blocking)
   while (client && client.connected() && client.available()) {
     //read character from client and add to an array that holds the message
@@ -169,9 +161,9 @@ void loop() {
       msgBuffer += c;
     }
   }
+}
 
-  // Process message if any data is in buffer
-  if (msgBuffer.length() > 0) {
+void processMessages(String& msgBuffer){
   msgBuffer.trim();
   Serial.println("Received: " + msgBuffer);
 
@@ -212,145 +204,43 @@ void loop() {
     } else if (msgBuffer.equalsIgnoreCase("stopPressure")){
       readPressureData = false;
       client.println("Stopping pressure measurement");
+    } else if (msgBuffer.equalsIgnoreCase("setTargetDepth")){
+      parseTargetDepth(msgBuffer);
     }
-
     msgBuffer = "";
   }
 
-  // Control the pump continuously
-  if (sequenceRunning) {
-
-    testSequence();
-
-  } else if (pumpIn) {
-    //swap high with low and vice versa if the pump is pumping out instead of in
-    digitalWrite(A3, HIGH);
-    digitalWrite(A2, LOW);
-
-  //if the time since starting the pump sequence and current time is greater than the duration of the manual control, then stop the pumps
-    if (millis() - manualStartTime >= MANUAL_DURATION) {
-      pumpIn = false;
-      digitalWrite(A3, LOW);
-      digitalWrite(A2, LOW);
-      Serial.println("Pump in complete");
-    }
-  } else if (pumpOut) {
-    //swap high with low and vice versa if the pump is pumping in instead of out
-    digitalWrite(A3, LOW);
-    digitalWrite(A2, HIGH);
-
-    //if the time since starting the pump sequence and current time is greater than the duration of the manual control, then stop the pumps
-    if (millis() - manualStartTime >= MANUAL_DURATION) {
-      pumpOut = false;
-      digitalWrite(A3, LOW);
-      digitalWrite(A2, LOW);
-      Serial.println("Pump out complete");
-    }
-
+void parseTargetDepth(String& msgBuffer){
+  int commaIndex = msgBuffer.indexOf(',');
+  if (commaIndex != -1) {
+    String depthStr = msgBuffer.substring(commaIndex + 1);
+    targetDepth = depthStr.toFloat();
+    Serial.println("New target depth: " + String(targetDepth));
+    client.println("New target depth set: " + String(targetDepth));
+    targetDepthReceived = true;
   } else {
-
-    digitalWrite(A3, LOW);
-    digitalWrite(A2, LOW);
-  }
-
-  // read pressure telemetry at 20hz
-  if (readPressureData && millis() - lastPressure > 50){
-    lastPressure = millis();
-    readPressureSensor();
+    Serial.println("Invalid setTargetDepth command format");
+    client.println("Error: Invalid setTargetDepth command format. Use 'setTargetDepth,<value>'");
+    targetDepthReceived = false;
   }
 }
-
-void readPROM() {
-  for (uint8_t i = 0; i < 7; i++) {
-    Wire.beginTransmission(SENSOR_ADDR);
-    Wire.write(0xA0 + (i * 2));
-    Wire.endTransmission();
-
-    Wire.requestFrom(SENSOR_ADDR, 2);
-    C[i]  = Wire.read() << 8;
-    C[i] |= Wire.read();
-  }
-}
-
-uint32_t readADC() {
-  Wire.beginTransmission(SENSOR_ADDR);
-  Wire.write(CMD_ADC_READ);
-  Wire.endTransmission();
-
-  Wire.requestFrom(SENSOR_ADDR, 3);
-  uint32_t value = 0;
-  value = Wire.read() << 16;
-  value |= Wire.read() << 8;
-  value |= Wire.read();
-  return value;
-}
-
-void readPressureSensor() {
-  // start pressure conversion
-  Wire.beginTransmission(SENSOR_ADDR);
-  Wire.write(CMD_CONVERT_D1);
-  Wire.endTransmission();
-  delay(10);
-
-  uint32_t D1 = readADC();
-
-  // start temperature conversion
-  Wire.beginTransmission(SENSOR_ADDR);
-  Wire.write(CMD_CONVERT_D2);
-  Wire.endTransmission();
-  delay(10);
-
-  uint32_t D2 = readADC();
-  Serial.print("D1=");
-  Serial.print(D1);
-  Serial.print("  D2=");
-  Serial.println(D2);
-  client.println("D1:" + String(D1, 3)+
-      ",D2:" + String(D2, 3));
-
-  int32_t dT = D2 - (uint32_t)C[5] * 256;
-  int32_t TEMP = 2000 + (int64_t)dT * C[6] / 8388608;
-
-  int64_t OFF  = (int64_t)C[2] * 65536 + ((int64_t)C[4] * dT) / 128;
-  int64_t SENS = (int64_t)C[1] * 32768 + ((int64_t)C[3] * dT) / 256;
-
-  int32_t Praw = (((D1 * SENS) / 2097152) - OFF) / 32768;
-
-  // ------------------------------
-  // FIX: MS5803 pressure scaling
-  // ------------------------------
-
-  // Final pressure in mbar (no division)
-  float pressure_mbar = Praw;
-
-  float temperature_C = TEMP / 100.0f;
-
-  // Depth formula (seawater density)
-  float depth_m = (pressure_mbar - 1013.25f) / (1029.0f / 10.0f);
-
-  Serial.println(temperature_C);
-  Serial.println(pressure_mbar);
-  Serial.println(depth_m);
+void sendTelemetry(float temperature, float pressure, float depth) {
+  Serial.println(temperature);
+  Serial.println(pressure);
+  Serial.println(depth);
   Serial.println(millis());
-  if (client && client.connected()){
+  if (client && client.connected()) {
     client.println(
-      "T:" + String(temperature_C, 3) +
-      ",P:" + String(pressure_mbar, 3) +
-      ",D:" + String(depth_m, 3) +
+      "T:" + String(temperature, 3) +
+      ",P:" + String(pressure, 3) +
+      ",D:" + String(depth, 3) +
       ",TIME:" + String(millis())
     );
   }
-  // 1hz buffer save (always runs, connected or not)
   if (millis() - lastBuffered >= 1000) {
     lastBuffered = millis();
-    saveToBuffer(temperature_C, pressure_mbar, depth_m);
+    saveToBuffer(temperature, pressure, depth);
   }
-}
-
-void saveToBuffer(float temp, float pressure, float depth) {
-  ringBuffer[bufferHead] = { millis(), temp, pressure, depth };
-  bufferHead = (bufferHead + 1) % BUFFER_SIZE;
-  if (bufferCount < BUFFER_SIZE) bufferCount++;
 }
 
 void dumpBuffer() {
@@ -372,4 +262,149 @@ void dumpBuffer() {
   // clear after sending
   bufferCount = 0;
   bufferHead = 0;
+}
+
+//sequence to stop the test midway
+void stopSequence() {
+  digitalWrite(A3, LOW);
+  digitalWrite(A2, LOW);
+  sequenceRunning = false;
+  step = 0;
+  targetDepthReceived = false;
+  targetDepth = 0.0;
+  currentWaterMass = 0.0;
+  controlLastTime = 0;
+  
+  // reset PID controllers
+  float zero = 0.0; // dummy variable for reset
+  integralDepth(0, 0, true); // reset integral term of depth PID
+  derivativeDepth(0, 0, true); // reset last value for derivative term of depth PID
+  velocityPID(zero, zero, 0, true); // reset integral and derivative terms of velocity PID
+  waterFlowPID(zero, zero, 0, true); // reset integral term of water flow PID
+}
+
+void getDepthError(float& depth, float& targetDepth, float& depthError) {
+  depthError = targetDepth - depth;
+}
+
+void controlSequence() {
+  if (!targetDepthReceived) {
+    static unsigned long lastWarn = 0;
+    if (millis() - lastWarn > 2000) {
+      Serial.println("No target depth set, cannot run control sequence");
+      if (client && client.connected()) client.println("No target depth set");
+      lastWarn = millis();
+    }
+    return;
+  }
+
+  unsigned long now = millis();
+  if (now - controlLastTime < 50) return;  // rate limit to 20hz
+  float dt = (now - controlLastTime) / 1000.0;
+  controlLastTime = now;
+
+  sensor.read();
+  float currentDepth = sensor.depth();
+  sendTelemetry(sensor.temperature(), sensor.pressure(), currentDepth);
+
+  float depthError;
+  getDepthError(currentDepth, targetDepth, depthError);
+
+  float velocityCommand = depthPID(depthError, currentDepth, dt);
+  float massCommand = velocityPID(velocityCommand, currentDepth, dt);
+  float pumpCommand = waterFlowPID(massCommand, currentWaterMass, dt);
+
+  // drive the pump — positive flow pumps water in, negative pumps out
+  if (pumpCommand > 0) {
+    digitalWrite(A3, HIGH);
+    digitalWrite(A2, LOW);
+  } else if (pumpCommand < 0) {
+    digitalWrite(A3, LOW);
+    digitalWrite(A2, HIGH);
+  } else {
+    digitalWrite(A3, LOW);
+    digitalWrite(A2, LOW);
+  }
+}
+
+float depthPID(float depthError, float currentDepth, float dt, bool reset = false) {
+  float P = proportionalDepth(depthError);
+  float I = integralDepth(depthError, dt, reset);
+  float D = derivativeDepth(currentDepth, dt, reset);
+  float velocityCommand = P + I - D;
+  return velocityCommand;
+}
+
+float proportionalDepth(float depthError){
+  int KP = 25; // proportional gain
+  float P = KP * depthError;
+  return P;
+}
+
+float integralDepth(float depthError, float dt, bool reset = false) {
+  static float integral = 0.0;
+  if (reset) {integral = 0.0; return 0.0;}
+  float gain = gainScheduler(depthError);
+  float signedGain = gain * depthError;
+  integral += signedGain * dt;
+  return integral;
+}
+
+float gainScheduler(float depthError) {
+  float absError = abs(depthError);
+  if (absError <= 0.2)      return 0.05;
+  else if (absError <= 0.5) return 0.01;
+  else                      return 0.0;
+}
+
+float derivativeDepth(float currentDepth, float dt, bool reset = false) {
+  int KD = 150; // derivative gain
+  static float lastDepth = 0.0;
+  if (reset) {lastDepth = 0.0; return 0.0;}
+  return derivative(currentDepth, lastDepth, dt, KD);
+}
+
+float velocityPID(float& velocityCommand, float currentDepth, float dt, bool reset = false){
+  static float lastDepth = 0.0;
+  static float integral = 0.0;
+  static float lastError = 0.0;
+  if (reset) {lastDepth = 0.0; integral =0.0; lastError = 0.0; return 0.0;}
+  float clampedVelocityCommand = clamp(velocityCommand, MIN_VELOCITY, MAX_VELOCITY);
+  float currentVelocity = derivative(currentDepth, lastDepth, dt, 1);
+
+  // PID (P:25, I:0.05, D:125)
+  float velocityError = clampedVelocityCommand - currentVelocity;
+  float pidOutput = PID(velocityError, integral, lastError, dt, 25.0, 0.05, 125.0);
+  return pidOutput;
+}
+
+float waterFlowPID(float& massCommand, float& currentWaterMass, float dt, bool reset = false){
+  static float lastError = 0.0;
+  static float integral = 0.0;
+  if (reset) {integral = 0.0; lastError = 0.0; return 0.0;}
+  float mass = NEUTRAL_BOUYANCY_MASS + massCommand; // feedforward term to achieve neutral bouyancy
+  float clampedMass = clamp(mass, 0.0, MAX_MASS); // clamp to max mass the water bag can hold
+  float massError = clampedMass - currentWaterMass;
+  float pidOutput = PID(massError, integral, lastError, dt, 5.0, 0.0, 50.0);
+
+  float clampedPumpCommand = clamp(pidOutput , -MAX_FLOW_RATE, MAX_FLOW_RATE); // clamp to max flow rate of the pump
+  currentWaterMass += clampedPumpCommand * dt;
+  return clampedPumpCommand;
+}
+
+float clamp(float value, float minVal, float maxVal) {
+  return max(minVal, min(maxVal, value));
+}
+
+float PID(float error, float& integral, float& lastError, float dt, float KP, float KI, float KD) {
+  integral += error * dt;
+  float derivative = (error - lastError) / dt;
+  lastError = error;
+  return KP * error + KI * integral + KD * derivative;
+}
+
+float derivative(float currentValue, float& lastValue, float dt, float KD) {
+  float derivative = KD * (currentValue - lastValue) / dt;
+  lastValue = currentValue;
+  return derivative;
 }
