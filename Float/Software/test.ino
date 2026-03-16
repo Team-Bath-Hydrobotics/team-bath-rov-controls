@@ -5,11 +5,14 @@
 // ── Ring buffer for offline storage ───────────────────────
 #define BUFFER_SIZE 300  // 5 minutes at 1hz
 MS5837 sensor;
-float MAX_VELOCITY = 0.2; // max velocity in m/s, for clamping PID output
-float MIN_VELOCITY = -0.25; // min velocity in m/s, for clamping PID output
-float NEUTRAL_BOUYANCY_MASS = 5.25; // mass in kg that achieves neutral bouyancy, for feedforward term in water flow PID
-float MAX_MASS = 0.25; // max mass in kg the water bag can hold, for clamping PID output
-float MAX_FLOW_RATE = 0.00067; // kg/s, max flow rate of the pump, for clamping PID output
+const float MAX_VELOCITY = 0.2; // max velocity in m/s, for clamping PID output
+const float MIN_VELOCITY = -0.25; // min velocity in m/s, for clamping PID output
+const float NEUTRAL_BOUYANCY_MASS = 5.25; // mass in kg that achieves neutral bouyancy, for feedforward term in water flow PID
+const float MAX_MASS = 0.25; // max mass in kg the water bag can hold, for clamping PID output
+const float MAX_FLOW_RATE = 0.00067; // kg/s, max flow rate of the pump, for clamping PID output
+const unsigned long PURGE_DURATION = 15000; // duration to run the pump for purging in milliseconds
+const unsigned long MANUAL_DURATION = 10000; // 10 seconds
+
 float targetDepth = 0.0; // metres
 bool targetDepthReceived = false; // flag to check if target depth has been received
 float currentWaterMass = 0.0; // current mass of water in the bag, for feedforward term in water flow PID
@@ -36,14 +39,13 @@ WiFiClient client;
 
 //logic variables
 bool sequenceRunning = false;
+bool purging = false;
 bool reverse = false; 
 bool pumpIn = false; 
 bool pumpOut = false; 
-unsigned long stepStartTime = 0;
-int step = 0;
 bool readPressureData = false;
 unsigned long manualStartTime = 0;
-const unsigned long MANUAL_DURATION = 10000; // 10 seconds
+unsigned long purgeStartTime = 0;
 static unsigned long lastPressure = 0;
 
 void setup() {
@@ -85,8 +87,19 @@ void loop() {
     processMessages(msgBuffer);
   }
   // Control the pump continuously
-  if (sequenceRunning) {
-    controlSequence();
+  if (purging) {
+    digitalWrite(A3, LOW);
+    digitalWrite(A2, HIGH);
+    if (millis() - purgeStartTime >= PURGE_DURATION) {
+      purging = false;
+      digitalWrite(A3, LOW);
+      digitalWrite(A2, LOW);
+      Serial.println("Purge complete, starting control sequence");
+      if (client && client.connected()) client.println("Purge complete, starting control sequence");
+      sequenceRunning = true;
+    }
+    } else if (sequenceRunning) {
+      controlSequence();
   } else if (pumpIn) {
     //swap high with low and vice versa if the pump is pumping out instead of in
     digitalWrite(A3, HIGH);
@@ -169,13 +182,11 @@ void processMessages(String& msgBuffer){
 
     if (msgBuffer.equalsIgnoreCase("starttest")) {
       //starts the test sequence and takes a time variable at that time
-      sequenceRunning = true;
       pumpIn = false;
       pumpOut = false;
-      step = 0;
-      stepStartTime = millis();
-      client.println("Test started");
-
+      purging = true;
+      purgeStartTime = millis();
+      client.println("Purging air before test...");
     } else if (msgBuffer.equalsIgnoreCase("stoptest")) {
       //stops the test sequence 
       stopSequence();
@@ -268,8 +279,8 @@ void dumpBuffer() {
 void stopSequence() {
   digitalWrite(A3, LOW);
   digitalWrite(A2, LOW);
+  purging = false;
   sequenceRunning = false;
-  step = 0;
   targetDepthReceived = false;
   targetDepth = 0.0;
   currentWaterMass = 0.0;
