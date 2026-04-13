@@ -1,0 +1,9 @@
+[tool.poetry]
+name = "Software"
+version = "1.0.0"
+description = "Rov Jetson Nano Controls"
+authors = ["mbm60 <mbm60@bath.ac.uk>"]
+readme = "README.md"
+package-mode = false
+[tool.poetry.dependencies]
+pyserial = "^3.5"

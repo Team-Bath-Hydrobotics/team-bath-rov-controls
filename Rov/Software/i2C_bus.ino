@@ -1,9 +1,14 @@
 #include <Wire.h>
 
 // I2C Sensor Addresses
-#define ICM20948_ADDR      0x69
+#define ICM20948_ADDR      0x68
 #define BNO085_ADDR        0x4A
 #define BAR10_ADDR         0x76
+#define PCA9685            0X40
+#define SERVO_MIN 150 // ~0°
+#define SERVO_MAX 600 // ~180°
+#define SERVO_CHANNEL 0 // PCA9685channel(0–15)
+#define BNO_RESET_PIN  5  // reset pin for bootloader mode
 
 // Analog Temperature Sensors (optional, for future hardware or testing)
 #define ANALOG_TEMP_PIN_1  A0
@@ -34,14 +39,52 @@ unsigned long lastReadTime = 0;
 uint16_t bar10_prom[8];
 bool bar10_initialized = false;
 
-float readAnalogTemperature(uint8_t pin) {
+void parseControlVector(String cmd) {
+    // Expects: "X,Y,Z,RX,RY,RZ\n"
+    float vec[6];
+    int idx = 0;
+    int start = 0;
+
+    for (int i = 0; i <= cmd.length() && idx < 6; i++) {
+        if (i == cmd.length() || cmd[i] == ',') {
+            vec[idx++] = cmd.substring(start, i).toFloat();
+            start = i + 1;
+        }
+    }
+
+    if (idx == 6) {
+        // vec[0]=X, vec[1]=Y, vec[2]=Z, vec[3]=RX, vec[4]=RY, vec[5]=RZ
+        // TODO: pass to thruster/motor control logic
+        Serial.print("{\"ack\":\"ok\",\"x\":");
+        Serial.print(vec[0]); Serial.println("}");
+    }
+    else {
+      Serial.println("{\"ack\":\"err\",\"msg\":\"bad_vector\"}");
+    }
+}
+
+String serialBuffer = "";
+void checkSerial() {
+    while (Serial.available()) {
+        char c = Serial.read();
+        if (c == '\n') {
+            serialBuffer.trim();
+            if (serialBuffer.length() > 0) parseControlVector(serialBuffer);
+            serialBuffer = "";
+        } else {
+            serialBuffer += c;
+        }
+    }
+}
+
+//float readAnalogTemperature(uint8_t pin) {
   // Read ADC value from analog pin and convert to temperature (°C)
   // Assumes LM35-style sensor: 0.5V @ 0°C, 10mV/°C
   // Formula: T = (V - 0.5V) * 100
-  int rawValue = analogRead(pin);
-  float voltage = (rawValue / ADC_MAX_COUNTS) * ADC_REFERENCE_V;
-  return (voltage - TEMP_VOLT_OFFSET) * TEMP_SCALE;
-}
+//  int rawValue = analogRead(pin);
+///  float voltage = (rawValue / ADC_MAX_COUNTS) * ADC_REFERENCE_V;
+ // return (voltage - TEMP_VOLT_OFFSET) * TEMP_SCALE;
+//}
 
 // OLD HTU21D CODE (DEPRECATED - Using analog temps instead)
 // The following functions are retained for reference if hardware changes back to I2C temp sensors
@@ -76,7 +119,7 @@ float readHTU21D_Temperature(uint8_t addr) {
   if (error != 0) return NAN;
   
   delay(50);
-  Wire.requestFrom(addr, (uint8_t)2);
+  Wire.requestFrom((uint8_t)addr, (uint8_t)2);
   if (Wire.available() == 2) {
     uint16_t raw = (Wire.read() << 8) | Wire.read();
     return -46.85 + 175.72 * (raw / 65536.0);
@@ -93,7 +136,7 @@ float readHTU21D_Humidity(uint8_t addr) {
   if (error != 0) return NAN;
   
   delay(50);
-  Wire.requestFrom(addr, (uint8_t)2);
+  Wire.requestFrom((uint8_t)addr, (uint8_t)2);
   if (Wire.available() == 2) {
     uint16_t raw = (Wire.read() << 8) | Wire.read();
     return -6.0 + 125.0 * (raw / 65536.0);
@@ -134,7 +177,7 @@ void readICM20948(uint8_t addr, float *ax, float *ay, float *az, float *gx, floa
     return;
   }
   
-  Wire.requestFrom(addr, (uint8_t)12);
+  Wire.requestFrom((uint8_t)addr, (uint8_t)12);
   if (Wire.available() == 12) {
     int16_t accelX = (Wire.read() << 8) | Wire.read();
     int16_t accelY = (Wire.read() << 8) | Wire.read();
@@ -187,7 +230,7 @@ void readBNO085(uint8_t addr, float *qw, float *qx, float *qy, float *qz, float 
     return;
   }
   
-  Wire.requestFrom(addr, (uint8_t)20);
+  Wire.requestFrom((uint8_t)addr, (uint8_t)20);
   if (Wire.available() >= 20) {
     // Skip header bytes
     Wire.read(); Wire.read(); Wire.read(); Wire.read();
@@ -255,7 +298,7 @@ bool initBAR10() {
       return false;
     }
     
-    Wire.requestFrom(BAR10_ADDR, (uint8_t)2);
+    Wire.requestFrom((uint8_t)BAR10_ADDR, (uint8_t)2);
     if (Wire.available() == 2) {
       bar10_prom[i] = (Wire.read() << 8) | Wire.read();
     }
@@ -282,7 +325,7 @@ float readBAR10Pressure() {
   error = Wire.endTransmission();
   if (error != 0) return NAN;
   
-  Wire.requestFrom(BAR10_ADDR, (uint8_t)3);
+  Wire.requestFrom((uint8_t)BAR10_ADDR, (uint8_t)3);
   if (Wire.available() != 3) return NAN;
   uint32_t D1 = ((uint32_t)Wire.read() << 16) | ((uint32_t)Wire.read() << 8) | Wire.read();
   
@@ -297,7 +340,7 @@ float readBAR10Pressure() {
   Wire.write(0x00);
   Wire.endTransmission();
   
-  Wire.requestFrom(BAR10_ADDR, (uint8_t)3);
+  Wire.requestFrom((uint8_t)BAR10_ADDR, (uint8_t)3);
   if (Wire.available() != 3) return NAN;
   uint32_t D2 = ((uint32_t)Wire.read() << 16) | ((uint32_t)Wire.read() << 8) | Wire.read();
   
@@ -320,7 +363,7 @@ float calculateDepth(float pressureMbar) {
   return (pressurePa - atmosphericPressure) / (freshwaterDensity * gravity);
 }
 
-void sendDataToJetson() {
+/*void sendDataToJetson() {
   Serial.print("{\"ts\":");
   Serial.print(millis());
   
@@ -369,6 +412,41 @@ void sendDataToJetson() {
   Serial.print(sensorData[17], 3);
   
   Serial.println("}");
+}*/
+void setPWM(uint8_t channel, uint16_t on, uint16_t off) {
+  Wire.beginTransmission(PCA9685);
+  Wire.write(0x06 + 4 * channel);  // LED_ON_L register for channel
+  Wire.write(on & 0xFF);
+  Wire.write(on >> 8);
+  Wire.write(off & 0xFF);
+  Wire.write(off >> 8);
+  Wire.endTransmission();
+}
+
+void sweep_servo() {
+  // Sweep 0° → 180°
+  for (uint16_t pulse = SERVO_MIN; pulse <= SERVO_MAX; pulse += 5) {
+    setPWM(SERVO_CHANNEL, 0, pulse);
+    delay(15);
+  }
+  // Sweep 180° → 0°
+  for (uint16_t pulse = SERVO_MAX; pulse >= SERVO_MIN; pulse -= 5) {
+    setPWM(SERVO_CHANNEL, 0, pulse);
+    delay(15);
+  }
+}
+
+void i2c_scan() {
+  Serial.println("Scanning I2C bus...");
+  for (uint8_t addr = 1; addr < 127; addr++) {
+    Wire.beginTransmission(addr);
+    byte error = Wire.endTransmission();
+    if (error == 0) {
+      Serial.print("Device found at 0x");
+      Serial.println(addr, HEX);
+    }
+  }
+  Serial.println("Scan complete.");
 }
 
 void setup() {
@@ -376,9 +454,24 @@ void setup() {
   pinMode(ANALOG_TEMP_PIN_1, INPUT);
   pinMode(ANALOG_TEMP_PIN_2, INPUT);
   pinMode(ANALOG_TEMP_PIN_3, INPUT);
+
+  // reset pulse before wire.begin
+  pinMode(8, OUTPUT);
+  digitalWrite(8, LOW);
+  delay(10);
+  digitalWrite(8, HIGH);
+  delay(100);
+
+  //try toggle reset pin to exit potential bootloader mode, requires rst pin on bn0 to be wired to gpio reset pin
+  pinMode(BNO_RESET_PIN, OUTPUT);
+  digitalWrite(BNO_RESET_PIN, LOW);
+  delay(10);
+  digitalWrite(BNO_RESET_PIN, HIGH);
+  delay(500);  // BNO085 needs ~400ms boot time*/
   
-  Wire.begin();
+  Wire.begin(8,19);
   Serial.begin(115200);
+  Wire.setClock(100000); // 100kHz for stability
   
   while (!Serial) {
     delay(10);
@@ -389,6 +482,7 @@ void setup() {
   
   Serial.println("Analog Temp Sensors: READY (ADC pins A0/A1/A2)");
   
+  i2c_scan();
   bool icm_ok = initICM20948(ICM20948_ADDR);
   bool bno_ok = initBNO085(BNO085_ADDR);
   bool bar_ok = initBAR10();
@@ -408,6 +502,8 @@ void setup() {
 }
 
 void loop() {
+  checkSerial();
+
   unsigned long currentTime = millis();
   if (currentTime - lastReadTime < POLLING_PERIOD) {
     delay(10);
@@ -434,6 +530,6 @@ void loop() {
   sensorData[17] = calculateDepth(sensorData[16]);
   
   // Send to Jetson
-  sendDataToJetson();
+  //sendDataToJetson();
 }
 
