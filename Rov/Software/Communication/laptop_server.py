@@ -1,0 +1,178 @@
+"""
+Controller -> 6x1 velocity vector -> Ethernet (TCP server)
+
+This version maps controls in a way that matches typical ROV pilot feedback:
+
+- Joystick 1 (left stick):  left/right + forward/back   -> linear X/Y
+- Joystick 2 (right stick): pitch + yaw                 -> angular pitch/yaw
+- Separate control:          up/down                     -> linear Z
+- Separate control:          roll                        -> angular roll
+
+Vector order is kept as:
+    [X, Y, Z, RX, RY, RZ]
+where:
+    X, Y, Z   = linear velocities (body frame) in [-1, 1]
+    RX, RY, RZ = angular velocities (roll, pitch, yaw) in [-1, 1]
+
+Packet format (per message):
+    [uint64 length][6 x float32 values]
+"""
+
+import socket
+import struct
+import sys
+import os
+import pygame
+from dotenv import load_dotenv
+from pathlib import Path
+import time
+import json
+import threading
+from .controller_processor import ControllerProcessor
+from .utils import read_expected_keys, validate_serial_packet
+# --------------------- configuration ---------------------
+# Load .env from this file's folder (or parents if needed)
+load_dotenv(dotenv_path=Path(__file__).with_name(".env"))
+
+HOST = os.getenv("ROV_CONTROLLER_HOST", "0.0.0.0")
+PORT = int(os.getenv("ROV_CONTROLLER_PORT", "5005"))
+
+UPDATE_RATE_HZ = 0.5         # how often to send commands
+
+
+# Network packing: 6 float32 values
+VECTOR_STRUCT = struct.Struct("!6f")   # network byte order, 6 floats
+LENGTH_STRUCT = struct.Struct("!Q")    # uint64 length prefix
+
+EXPECTED_SENSOR_KEYS = read_expected_keys()  # set of expected keys in telemetry JSON packets
+# ---------------------------------------------------------
+
+def start_server(host: str, port: int) -> socket.socket:
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)  # quick restart after closing
+    try:
+        srv.bind((host, port))
+    except OSError as exc:
+        if exc.errno == 49:
+            print(
+                f"Cannot bind to {host}:{port}. Use 0.0.0.0, localhost, or an IP assigned to this machine.",
+                file=sys.stderr,
+            )
+        raise
+    srv.listen(1)
+    print(f"Controller server listening on {host}:{port}")
+    return srv
+
+
+def send_vector(conn: socket.socket, vector: list[float]) -> None:
+    payload = VECTOR_STRUCT.pack(*vector)
+    header = LENGTH_STRUCT.pack(len(payload))
+    conn.sendall(header + payload)
+
+def receive_telemetry(conn: socket.socket, stop_event: threading.Event):
+    """Receive JSON sensor data from Jetson and print it"""
+    buffer = ""
+    while not stop_event.is_set():
+        try:
+            read_buffer(conn, buffer)
+        except OSError:
+            break
+
+def read_buffer(conn:socket.socket, buffer: str):
+    chunk = conn.recv(1024).decode('utf-8', errors='ignore')
+    if not chunk:
+        return
+    buffer += chunk
+    while '\n' in buffer:
+        line, buffer = buffer.split('\n', 1)
+        line = line.strip()
+        if not line:
+            return None
+        validate_telemetry(line)
+
+def validate_telemetry(line: str):
+    try:
+        data = json.loads(line)
+        is_valid = validate_serial_packet(line, EXPECTED_SENSOR_KEYS)
+        if is_valid:
+            print_telemetry(data)
+    except json.JSONDecodeError:
+        print(f"[RAW] {line}")
+
+def print_telemetry(data: dict):
+    print_strings = []
+    for key in EXPECTED_SENSOR_KEYS:
+        string = f"{key}: {data.get(key, '?')}"
+        print_strings.append(string)
+    print(",".join(print_strings))
+
+def send_control(
+    conn: socket.socket,
+    controller_processor: ControllerProcessor,
+    stop_event: threading.Event,
+    is_debug: bool = False,
+):
+    DEBUG_PRINT_HZ = 1
+    _dbg_counter = 0
+
+    interval = 1.0 / UPDATE_RATE_HZ
+    next_send = time.perf_counter()
+
+    while not stop_event.is_set():
+        now = time.perf_counter()
+        if now < next_send:
+            time.sleep(next_send - now)
+        next_send += interval
+        vector = controller_processor.read_velocity_vector()
+
+        if is_debug:
+            _dbg_counter += 1
+            if _dbg_counter >= (UPDATE_RATE_HZ // DEBUG_PRINT_HZ):
+                _dbg_counter = 0
+                controller_processor.debug_joystick_details(vector)
+
+        try:
+            send_vector(conn, vector)
+        except (BrokenPipeError, ConnectionResetError):
+            print("Client disconnected.")
+            stop_event.set()
+            break
+
+def run_server():
+    # IMPORTANT: pygame init / event pump must stay on main thread on macOS
+    controller_processor = ControllerProcessor()
+    stop_event = threading.Event()
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        s.bind((HOST, PORT))
+        s.listen(1)
+        print(f"Server listening on port {PORT}...")
+        conn, addr = s.accept()
+        print(f"Jetson connected from {addr}")
+
+        with conn:
+            t_rx = threading.Thread(
+                target=receive_telemetry,
+                args=(conn, stop_event),
+                daemon=False,
+            )
+            t_rx.start()
+            
+            try:
+                # Run control loop on main thread
+                send_control(conn, controller_processor, stop_event, is_debug=False)
+            except KeyboardInterrupt:
+                print("Shutting down (Ctrl+C).")
+                stop_event.set()
+            finally:
+                stop_event.set()
+                try:
+                    conn.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+                t_rx.join(timeout=2.0)
+                pygame.quit()
+
+if __name__ == "__main__":
+    run_server()

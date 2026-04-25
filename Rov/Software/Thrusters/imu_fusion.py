@@ -9,705 +9,47 @@ Uses the BNO quaternion as correction, ICM gyro at high rate for predict.
 import argparse
 import csv
 import json
-import math
 import os
 import sys
 import time
 import platform
-import threading
-
 import numpy as np
-
+from Rov.Software.Thrusters.Sensors.icm20948 import ICM20948, MockICM20948, ICM_AVAILABLE
+from Rov.Software.Thrusters.Sensors.bno085 import BNO085, MockBNO085, BNO_AVAILABLE
+from Rov.Software.Thrusters.Sensors.bar10 import Bar10, MockBar10, DEPTH_AVAILABLE
+from Rov.Software.Thrusters.Filters.eskf import ESKF
+from alignment import Alignment
+from watchdog import Watchdog
+from state_vector import StateVector
+from stm32reader import STM32Reader
+from plotter import Plotter
+from Rov.Software.Thrusters.Filters.depth_filter import DepthFilter
+from utils import parse_config, to_euler
+from Rov.Software.Thrusters.Threads.predict_thread import PredictThread
+from Rov.Software.Thrusters.Threads.depth_thread import DepthThread
 # no smbus2/fcntl on windows
 _FORCE_MOCK = platform.system() == "Windows"
 
-try:
-    import board, busio
-    from adafruit_bno08x import (
-        BNO_REPORT_ROTATION_VECTOR,
-        BNO_REPORT_GYROSCOPE,
-        BNO_REPORT_CALIBRATION_STATUS,
-    )
-    from adafruit_bno08x.i2c import BNO08X_I2C
-    BNO_AVAILABLE = True
-except ImportError:
-    print("[WARN] adafruit-circuitpython-bno08x not found, BNO085 will use mock")
-    BNO_AVAILABLE = False
-
-try:
-    import icm20948
-    ICM_AVAILABLE = True
-except ImportError:
-    print("[WARN] icm20948 not found, ICM-20948 will use mock")
-    ICM_AVAILABLE = False
-
-try:
-    import ms5837
-    DEPTH_AVAILABLE = True
-except ImportError:
-    print("[WARN] ms5837 not found, Bar10 will use mock")
-    DEPTH_AVAILABLE = False
-
-try:
-    import serial
-    SERIAL_AVAILABLE = True
-except ImportError:
-    SERIAL_AVAILABLE = False
-
-
-BNO085_ADDR   = 0x4A   # 0x4B if ADR pulled high
-ICM20948_ADDR = 0x68   # 0x69 if AD0 pulled high
-
-# noise params - retune on real data
-Q_GYRO   = 1e-4
-Q_BIAS   = 1e-6
-R_MEAS   = 1e-3
-P0_ROT   = 1e-2
-P0_BIAS  = 1e-4
-
-DEPTH_Q_POS  = 1e-4
-DEPTH_Q_VEL  = 1e-2
-DEPTH_R_MEAS = 1e-3
-
-MAG_CAL_MIN   = 2
-WATCHDOG_DEG  = 15.0
-WATCHDOG_TIME = 3.0
-
-BNO_RATE_HZ   = 50
-ICM_RATE_HZ   = 200
-DEPTH_RATE_HZ = 20
-
-BIAS_FILE  = "imu_bias.json"
-ALIGN_FILE = "imu_align.json"
-
-
-# --- quaternion helpers ---
-
-def to_euler(q):
-    qw,qx,qy,qz = q
-    roll  = math.degrees(math.atan2(2*(qw*qx+qy*qz), 1-2*(qx**2+qy**2)))
-    sinp  = max(-1., min(1., 2*(qw*qy-qz*qx)))
-    pitch = math.degrees(math.asin(sinp))
-    yaw   = math.degrees(math.atan2(2*(qw*qz+qx*qy), 1-2*(qy**2+qz**2)))
-    return roll, pitch, yaw
-
-def from_euler(roll_deg, pitch_deg, yaw_deg):
-    r = math.radians(roll_deg/2)
-    p = math.radians(pitch_deg/2)
-    y = math.radians(yaw_deg/2)
-    cr,sr = math.cos(r),math.sin(r)
-    cp,sp = math.cos(p),math.sin(p)
-    cy,sy = math.cos(y),math.sin(y)
-    return [cr*cp*cy+sr*sp*sy, sr*cp*cy-cr*sp*sy,
-            cr*sp*cy+sr*cp*sy, cr*cp*sy-sr*sp*cy]
-
-def angle_between(q1, q2):
-    dot = abs(sum(a*b for a,b in zip(q1, q2)))
-    return math.degrees(2.0 * math.acos(min(1.0, dot)))
-
-
-# --- Error-State Kalman Filter ---
-
-class ESKF:
-    """
-    ESKF for attitude. State = quaternion + gyro bias.
-    predict from ICM gyro, correct from BNO quaternion.
-    """
-
-    def __init__(self):
-        self.q  = np.array([1., 0., 0., 0.])
-        self.b  = np.zeros(3)   # rad/s
-        self.P  = np.diag([P0_ROT]*3 + [P0_BIAS]*3).astype(float)
-        self._lock = threading.Lock()
-        self._last_t = None
-        self._ready  = False
-
-    @staticmethod
-    def _qmul(a, b):
-        aw,ax,ay,az = a; bw,bx,by,bz = b
-        return np.array([aw*bw-ax*bx-ay*by-az*bz, aw*bx+ax*bw+ay*bz-az*by,
-                         aw*by-ax*bz+ay*bw+az*bx, aw*bz+ax*by-ay*bx+az*bw])
-
-    @staticmethod
-    def _qconj(q):
-        return np.array([q[0], -q[1], -q[2], -q[3]])
-
-    @staticmethod
-    def _qnorm(q):
-        n = np.linalg.norm(q)
-        return q/n if n > 1e-10 else np.array([1.,0.,0.,0.])
-
-    def predict(self, gx_dps, gy_dps, gz_dps, t):
-        with self._lock:
-            if not self._ready:
-                self._last_t = t
-                return
-            dt = t - self._last_t
-            self._last_t = t
-            if dt <= 0 or dt > 0.5:
-                return
-
-            w = np.radians([gx_dps, gy_dps, gz_dps]) - self.b
-            wx, wy, wz = w
-
-            qw,qx,qy,qz = self.q
-            self.q = self._qnorm(self.q + 0.5*dt*np.array([
-                -qx*wx - qy*wy - qz*wz,
-                 qw*wx + qy*wz - qz*wy,
-                 qw*wy - qx*wz + qz*wx,
-                 qw*wz + qx*wy - qy*wx,
-            ]))
-
-            Wx = np.array([[ 0, -wz,  wy],
-                           [wz,   0, -wx],
-                           [-wy, wx,   0]])
-            F = np.eye(6)
-            F[:3, :3] = np.eye(3) - dt*Wx
-            F[:3, 3:]  = -dt*np.eye(3)
-
-            Q = np.zeros((6,6))
-            Q[:3,:3] = np.eye(3) * Q_GYRO * dt**2
-            Q[3:,3:] = np.eye(3) * Q_BIAS  * dt
-            self.P = F @ self.P @ F.T + Q
-
-    def correct(self, bno_q_in, mag_cal, t):
-        bno_q = np.array(bno_q_in, dtype=float)
-        with self._lock:
-            if not self._ready:
-                self.q     = bno_q.copy()
-                self._last_t = t
-                self._ready  = True
-                return
-
-            # same hemisphere
-            if np.dot(self.q, bno_q) < 0:
-                bno_q = -bno_q
-
-            # skip yaw correction while mag is warming up
-            if mag_cal < MAG_CAL_MIN:
-                b_r, b_p, _ = to_euler(bno_q.tolist())
-                _, _, c_y   = to_euler(self.q.tolist())
-                bno_q = np.array(from_euler(b_r, b_p, c_y))
-                if np.dot(self.q, bno_q) < 0:
-                    bno_q = -bno_q
-
-            q_err = self._qnorm(self._qmul(self._qconj(self.q), bno_q))
-            innov = 2.0 * q_err[1:]
-
-            H = np.zeros((3,6)); H[:,:3] = np.eye(3)
-            R = np.eye(3) * R_MEAS
-            S = H @ self.P @ H.T + R
-            K = self.P @ H.T @ np.linalg.inv(S)
-
-            dx = K @ innov
-            dφ, db = dx[:3], dx[3:]
-
-            dq = np.array([1., dφ[0]/2, dφ[1]/2, dφ[2]/2])
-            self.q = self._qnorm(self._qmul(self.q, dq))
-            self.b += db
-
-            # joseph form
-            IKH = np.eye(6) - K @ H
-            self.P = IKH @ self.P @ IKH.T + K @ R @ K.T
-
-    def snapshot(self):
-        with self._lock:
-            return (
-                [float(x) for x in self.q],
-                [float(x) for x in np.degrees(self.b)],
-                float(np.trace(self.P)),
-            )
-
-    def get_bias_rad(self):
-        with self._lock:
-            return self.b.copy()
-
-    def load_bias(self, bias_rad):
-        with self._lock:
-            self.b = np.array(bias_rad, dtype=float)
-            print(f"[INFO] bias pre-loaded: {np.degrees(self.b).round(3)} deg/s")
-
-
-# --- mounting alignment ---
-
-class Alignment:
-    """ICM->BNO rotation matrix. Defaults to identity."""
-    def __init__(self):
-        self.R = np.eye(3)
-        if os.path.exists(ALIGN_FILE):
-            try:
-                data = json.load(open(ALIGN_FILE))
-                self.R = np.array(data["align_matrix"], dtype=float)
-                assert self.R.shape == (3,3)
-                print(f"[INFO] mounting alignment loaded from {ALIGN_FILE}")
-            except Exception as e:
-                print(f"[WARN] couldn't load alignment ({e}), using identity")
-        else:
-            print(f"[INFO] no {ALIGN_FILE} found, assuming sensors are co-aligned")
-
-    def apply(self, gx, gy, gz):
-        v = self.R @ np.array([gx, gy, gz])
-        return float(v[0]), float(v[1]), float(v[2])
-
-
-# --- watchdog ---
-
-class Watchdog:
-    def __init__(self):
-        self._start   = None
-        self.triggered = False
-
-    def check(self, q_fused, q_bno, t):
-        div = angle_between(q_fused, q_bno)
-        if div > WATCHDOG_DEG:
-            if self._start is None:
-                self._start = t
-            elif (t - self._start) > WATCHDOG_TIME and not self.triggered:
-                self.triggered = True
-                print(f"\n\033[1;31m[WATCHDOG] diverged {div:.1f}deg for "
-                      f">{WATCHDOG_TIME}s - check sensor!\033[0m")
-        else:
-            if self.triggered:
-                print(f"\n\033[32m[WATCHDOG] resolved ({div:.1f}deg)\033[0m")
-                self.triggered = False
-            self._start = None
-        return div, self.triggered
-
-
-# --- depth filter ---
-
-class DepthFilter:
-    """1D KF on Bar10. State [depth, Vz]."""
-
-    def __init__(self):
-        self.x = np.array([0., 0.])
-        self.P = np.diag([1.0, 1.0]).astype(float)
-        self._lock   = threading.Lock()
-        self._last_t = None
-        self._ready  = False
-
-    def update(self, depth_meas, t):
-        with self._lock:
-            if not self._ready:
-                self.x = np.array([depth_meas, 0.])
-                self._last_t = t
-                self._ready  = True
-                return
-
-            dt = t - self._last_t
-            self._last_t = t
-            if dt <= 0 or dt > 1.0:
-                return
-
-            F = np.array([[1., dt],
-                          [0., 1.]])
-            Q = np.array([[DEPTH_Q_POS,            0.],
-                          [          0., DEPTH_Q_VEL]]) * dt
-            self.x = F @ self.x
-            self.P = F @ self.P @ F.T + Q
-
-            H = np.array([[1., 0.]])
-            R = np.array([[DEPTH_R_MEAS]])
-            y = depth_meas - (H @ self.x)[0]
-            S = (H @ self.P @ H.T)[0, 0] + R[0, 0]
-            K = (self.P @ H.T).flatten() / S
-            self.x = self.x + K * y
-
-            IKH = np.eye(2) - np.outer(K, H[0])
-            self.P = IKH @ self.P @ IKH.T + np.outer(K, K) * R[0, 0]
-
-    def get_state(self):
-        with self._lock:
-            return float(self.x[0]), float(self.x[1])
-
-
-# --- 6-DOF state vector for control software ---
-
-class StateVector:
-    """
-    6-DOF state [vx,vy,vz,p,q,r] for the thruster allocator.
-    vx/vy drift since we've got no horizontal reference, vz blended with depth.
-    """
-
-    GRAVITY     = 9.81
-    LEAK        = 0.995
-    ACCEL_DEAD  = 0.05
-    DEPTH_BLEND = 0.95    # 0=accel only, 1=depth only
-
-    def __init__(self):
-        self.vx = 0.0
-        self.vy = 0.0
-        self.vz = 0.0
-        self._last_t = None
-
-    def reset(self):
-        self.vx = self.vy = self.vz = 0.0
-
-    def update(self, ax_b, ay_b, az_b,
-               roll_deg, pitch_deg, yaw_deg,
-               omega_x, omega_y, omega_z,
-               vz_depth=None):
-        now = time.monotonic()
-        if self._last_t is None:
-            self._last_t = now
-            return self._sv(0.0, 0.0, 0.0, omega_x, omega_y, omega_z)
-
-        dt = now - self._last_t
-        self._last_t = now
-        if dt <= 0 or dt > 0.5:
-            return self._sv(self.vx, self.vy, self.vz, omega_x, omega_y, omega_z)
-
-        r = math.radians(roll_deg)
-        p = math.radians(pitch_deg)
-        y = math.radians(yaw_deg)
-        cr, sr = math.cos(r), math.sin(r)
-        cp, sp = math.cos(p), math.sin(p)
-        cy, sy = math.cos(y), math.sin(y)
-
-        # subtract gravity projection
-        g_bx = -sp        * self.GRAVITY
-        g_by =  cp * sr   * self.GRAVITY
-        g_bz =  cp * cr   * self.GRAVITY
-
-        ax_lin = ax_b - g_bx
-        ay_lin = ay_b - g_by
-        az_lin = az_b - g_bz
-
-        if abs(ax_lin) < self.ACCEL_DEAD: ax_lin = 0.0
-        if abs(ay_lin) < self.ACCEL_DEAD: ay_lin = 0.0
-        if abs(az_lin) < self.ACCEL_DEAD: az_lin = 0.0
-
-        # body -> world
-        ax_w = cy*cp*ax_lin + (cy*sp*sr - sy*cr)*ay_lin + (cy*sp*cr + sy*sr)*az_lin
-        ay_w = sy*cp*ax_lin + (sy*sp*sr + cy*cr)*ay_lin + (sy*sp*cr - cy*sr)*az_lin
-        az_w = -sp   *ax_lin + (cp*sr)          *ay_lin + (cp*cr)          *az_lin
-
-        self.vx = self.LEAK * self.vx + ax_w * dt
-        self.vy = self.LEAK * self.vy + ay_w * dt
-        self.vz = self.LEAK * self.vz + az_w * dt
-
-        if vz_depth is not None:
-            self.vz = (1 - self.DEPTH_BLEND) * self.vz + self.DEPTH_BLEND * vz_depth
-
-        return self._sv(self.vx, self.vy, self.vz, omega_x, omega_y, omega_z)
-
-    @staticmethod
-    def _sv(vx, vy, vz, p, q, r):
-        return {"vx": vx, "vy": vy, "vz": vz, "p": p, "q": q, "r": r}
-
-
-# --- depth sensor readers ---
-
-class Bar10:
-    """Bar10 via ms5837."""
-    def __init__(self):
-        self.dev = ms5837.MS5837_30BA()
-        if not self.dev.init():
-            raise RuntimeError("Bar10 init failed - check I2C wiring")
-        # freshwater for pool, switch to DENSITY_SALTWATER for sea
-        self.dev.setFluidDensity(ms5837.DENSITY_FRESHWATER)
-        print("[OK] Bar10 depth sensor")
-
-    def read(self):
-        try:
-            if self.dev.read():
-                return float(self.dev.depth())
-            return None
-        except Exception as e:
-            print(f"[WARN] Bar10 read error: {e}")
-            return None
-
-
-class MockBar10:
-    """Descend, hover, ascend."""
-    def __init__(self):
-        self._t0 = time.monotonic()
-        print("[MOCK] Bar10 - simulating descent/hover/ascent profile")
-
-    def read(self):
-        import random
-        t = time.monotonic() - self._t0
-        if t < 10:
-            true_depth = 0.2 * t
-        elif t < 20:
-            true_depth = 2.0 + 0.05*math.sin(0.5*t)
-        else:
-            true_depth = 2.0 - 0.15 * (t - 20)
-        return max(0.0, true_depth + random.gauss(0, 0.002))
-
-
-class DepthThread(threading.Thread):
-    def __init__(self, reader, depth_filter, hz=DEPTH_RATE_HZ):
-        super().__init__(daemon=True, name="Depth")
-        self._reader = reader
-        self._filter = depth_filter
-        self._dt     = 1.0 / hz
-        self._halt   = threading.Event()
-        self._last_raw = 0.0
-        self._rlock  = threading.Lock()
-
-    def last_raw_depth(self):
-        with self._rlock:
-            return self._last_raw
-
-    def stop(self):
-        self._halt.set()
-
-    def run(self):
-        while not self._halt.is_set():
-            t0 = time.monotonic()
-            d = self._reader.read()
-            if d is not None:
-                with self._rlock:
-                    self._last_raw = d
-                self._filter.update(d, time.monotonic())
-            sleep = self._dt - (time.monotonic() - t0)
-            if sleep > 0:
-                time.sleep(sleep)
-
-
 # --- bias save/load ---
 
-def save_bias(bias_rad):
+def save_bias(bias_rad, bias_file):
     try:
         json.dump({"bias_rad_per_s": [float(x) for x in bias_rad]},
-                  open(BIAS_FILE, "w"), indent=2)
+                  open(bias_file, "w"), indent=2)
         print(f"[INFO] bias saved: {np.degrees(np.array(bias_rad)).round(3)} deg/s")
     except Exception as e:
         print(f"[WARN] couldn't save bias: {e}")
 
-def load_bias_file():
-    if not os.path.exists(BIAS_FILE):
+def load_bias_file(bias_file):
+    if not os.path.exists(bias_file):
         return None
     try:
-        b = np.array(json.load(open(BIAS_FILE))["bias_rad_per_s"])
+        b = np.array(json.load(open(bias_file))["bias_rad_per_s"])
         print(f"[INFO] loaded bias: {np.degrees(b).round(3)} deg/s")
         return b
     except Exception as e:
         print(f"[WARN] couldn't load bias: {e}")
         return None
-
-
-# --- hardware readers ---
-
-class BNO085:
-    def __init__(self, hz=BNO_RATE_HZ):
-        i2c = busio.I2C(board.SCL, board.SDA)
-        self.dev = BNO08X_I2C(i2c, address=BNO085_ADDR)
-        interval = int(1_000_000 / hz)
-        self.dev.enable_feature(BNO_REPORT_ROTATION_VECTOR, report_interval=interval)
-        self.dev.enable_feature(BNO_REPORT_GYROSCOPE,       report_interval=interval)
-        self.dev.enable_feature(BNO_REPORT_CALIBRATION_STATUS)
-        self._warned = False
-        print(f"[OK] BNO085 @ 0x{BNO085_ADDR:02X}, {hz}Hz")
-
-    def read(self):
-        try:
-            q = self.dev.quaternion
-            if q is None:
-                return None, None
-            qx, qy, qz, qw = q
-            try:
-                cal = self.dev.calibration_status
-                cs  = {"accel": cal[0] if cal else 0,
-                       "gyro":  cal[1] if cal else 0,
-                       "mag":   cal[2] if cal else 0}
-            except Exception:
-                cs = {"accel": 0, "gyro": 0, "mag": 0}
-            return [qw, qx, qy, qz], cs
-        except Exception as e:
-            if not self._warned:
-                print(f"[WARN] BNO085 read error: {e}")
-                self._warned = True
-            return None, None
-
-
-class ICM20948:
-    def __init__(self):
-        self.dev    = icm20948.ICM20948(i2c_addr=ICM20948_ADDR)
-        self._scale = None   # set on first read
-        print(f"[OK] ICM-20948 @ 0x{ICM20948_ADDR:02X}")
-
-    def read(self):
-        try:
-            ax, ay, az, gx, gy, gz = self.dev.read_accelerometer_gyro_data()
-
-            # some versions of the lib return rad/s, some deg/s. stationary gyro
-            # should be tiny either way so just look at the magnitude
-            if self._scale is None:
-                mag = math.sqrt(gx*gx + gy*gy + gz*gz)
-                if mag > 1e-6:
-                    if mag < 0.5:
-                        self._scale = math.degrees(1.0)
-                        print(f"[INFO] ICM gyro in rad/s, converting")
-                    else:
-                        self._scale = 1.0
-                        print(f"[INFO] ICM gyro in deg/s")
-                else:
-                    return None
-
-            return ax, ay, az, gx*self._scale, gy*self._scale, gz*self._scale
-        except Exception as e:
-            print(f"[WARN] ICM-20948 read error: {e}")
-            return None
-
-
-# --- mock sensors ---
-
-class MockBNO085:
-    def __init__(self, hz=BNO_RATE_HZ):
-        self._t0 = time.monotonic()
-        print("[MOCK] BNO085")
-
-    def read(self):
-        t = time.monotonic() - self._t0
-        q = from_euler(15*math.sin(0.3*t), 10*math.sin(0.2*t+0.5), 30*math.sin(0.1*t))
-        return q, {"accel": 3, "gyro": 3, "mag": min(3, int(t/2))}
-
-
-class MockICM20948:
-    _BIAS = [0.8, -0.5, 0.4]
-
-    def __init__(self):
-        self._t0 = time.monotonic()
-        print(f"[MOCK] ICM-20948, hidden bias {self._BIAS}")
-
-    def read(self):
-        import random
-        t = time.monotonic() - self._t0
-
-        # match BNO mock so gravity projects correctly
-        roll  = 15*math.sin(0.3*t)
-        pitch = 10*math.sin(0.2*t+0.5)
-        r, p = math.radians(roll), math.radians(pitch)
-
-        g = 9.81
-        ax = -math.sin(p)              * g + random.gauss(0, 0.05)
-        ay =  math.cos(p) * math.sin(r) * g + random.gauss(0, 0.05)
-        az =  math.cos(p) * math.cos(r) * g + random.gauss(0, 0.05)
-
-        gx = 0.3*15*math.cos(0.3*t)      + self._BIAS[0] + random.gauss(0, 0.3)
-        gy = 0.2*10*math.cos(0.2*t+0.5)  + self._BIAS[1] + random.gauss(0, 0.3)
-        gz = 0.1*30*math.cos(0.1*t)      + self._BIAS[2] + random.gauss(0, 0.3)
-
-        return ax, ay, az, gx, gy, gz
-
-
-# --- STM32 UART reader (alternative to direct I2C) ---
-
-class STM32Reader:
-    """
-    Alternative to direct I2C. STM32 bridges the sensors to the Jetson over UART.
-    Packet: IMU,qw,qx,qy,qz,ax,ay,az,gx,gy,gz[,depth_m]\\n
-    """
-
-    HEADER       = "IMU"
-    FIELDS       = 11   # without depth
-    FIELDS_DEPTH = 12   # with depth
-
-    def __init__(self, port, baud=115200, timeout=0.1):
-        if not SERIAL_AVAILABLE:
-            raise RuntimeError("pyserial not installed - pip3 install pyserial")
-        self._ser = serial.Serial(port, baudrate=baud, timeout=timeout)
-        self._qw = 1.0; self._qx = self._qy = self._qz = 0.0
-        self._ax = 0.0; self._ay = 0.0; self._az = 9.81
-        self._gx = self._gy = self._gz = 0.0
-        self._depth_m = 0.0
-        self._has_depth = False
-        self._good_packets = 0
-        self._bad_packets  = 0
-        self._ser.reset_input_buffer()
-        print(f"[OK] STM32 on {port} @ {baud} baud")
-
-    def _poll(self):
-        try:
-            raw = self._ser.readline()
-            if not raw:
-                return False
-            parts = raw.decode("ascii", errors="replace").strip().split(",")
-            if parts[0] != self.HEADER or len(parts) not in (self.FIELDS, self.FIELDS_DEPTH):
-                self._bad_packets += 1
-                return False
-            vals = [float(p) for p in parts[1:]]
-            self._qw, self._qx, self._qy, self._qz = vals[0:4]
-            self._ax, self._ay, self._az           = vals[4:7]
-            self._gx, self._gy, self._gz           = vals[7:10]
-            if len(parts) == self.FIELDS_DEPTH:
-                self._depth_m   = vals[10]
-                self._has_depth = True
-            self._good_packets += 1
-            return True
-        except (ValueError, UnicodeDecodeError):
-            self._bad_packets += 1
-            return False
-
-    def read_bno(self):
-        self._poll()
-        # no real cal status from stm32, just assume all good
-        cal = {"accel": 3, "gyro": 3, "mag": 3}
-        return [self._qw, self._qx, self._qy, self._qz], cal
-
-    def read_icm(self):
-        self._poll()
-        return self._ax, self._ay, self._az, self._gx, self._gy, self._gz
-
-    def read_depth(self):
-        if not self._has_depth:
-            return None
-        return self._depth_m
-
-
-# --- ICM predict thread ---
-
-class PredictThread(threading.Thread):
-    """high-rate ICM reads + ekf.predict()"""
-
-    def __init__(self, reader, ekf, alignment, hz=ICM_RATE_HZ):
-        super().__init__(daemon=True, name="ICM-predict")
-        self._reader  = reader
-        self._ekf     = ekf
-        self._align   = alignment
-        self._dt      = 1.0 / hz
-        self._halt  = threading.Event()
-        self._gyro  = (0., 0., 0.)
-        self._accel = (0., 0., 9.81)
-        self._glock = threading.Lock()
-
-    def last_gyro(self):
-        with self._glock:
-            return self._gyro
-
-    def last_accel(self):
-        with self._glock:
-            return self._accel
-
-    def get_angular_velocity(self):
-        """bias-corrected (wx,wy,wz) deg/s for the control loop"""
-        with self._glock:
-            gx, gy, gz = self._gyro
-        bias_rad = self._ekf.get_bias_rad()
-        bias_dps = np.degrees(bias_rad)
-        return (gx - bias_dps[0], gy - bias_dps[1], gz - bias_dps[2])
-
-    def stop(self):
-        self._halt.set()
-
-    def run(self):
-        while not self._halt.is_set():
-            t0 = time.monotonic()
-            reading = self._reader.read()
-            if reading is not None:
-                ax, ay, az, gx, gy, gz = reading
-                gx, gy, gz = self._align.apply(gx, gy, gz)
-                ax, ay, az = self._align.apply(ax, ay, az)
-                with self._glock:
-                    self._gyro  = (gx, gy, gz)
-                    self._accel = (ax, ay, az)
-                self._ekf.predict(gx, gy, gz, time.monotonic())
-            sleep = self._dt - (time.monotonic() - t0)
-            if sleep > 0:
-                time.sleep(sleep)
-
 
 # --- CSV ---
 
@@ -754,198 +96,9 @@ def show(bno_rpy, fused_rpy, bias, cal, yaw_ok, div, wd, P, t, skipped):
     print(f"\033[90m  P={P:.2e}  t={t:.1f}s  skipped={skipped}\033[0m")
     print(); print()
 
-
-# --- plot ---
-
-def make_plot(csv_path, out_path):
-    try:
-        import matplotlib.pyplot as plt
-        import matplotlib.gridspec as gridspec
-    except ImportError:
-        print("[WARN] matplotlib not found, skipping plot")
-        return
-
-    rows = list(csv.DictReader(open(csv_path)))
-    if len(rows) < 2:
-        return
-
-    def c(n): return np.array([float(r[n]) for r in rows])
-    def has(n): return n in rows[0]
-
-    ts = c("timestamp_s")
-    bno_r, bno_p, bno_y    = c("bno_roll"),    c("bno_pitch"),    c("bno_yaw")
-    f_r,   f_p,   f_y      = c("fused_roll"),  c("fused_pitch"),  c("fused_yaw")
-    e_r,   e_p,   e_y      = c("err_roll"),    c("err_pitch"),    c("err_yaw")
-    bx, by, bz             = c("bias_x"),      c("bias_y"),       c("bias_z")
-    mag_cal  = c("cal_mag")
-    yaw_ok   = c("yaw_ok")
-    P_trace  = np.maximum(c("P_trace"), 1e-12)
-    div      = c("divergence")
-    wd       = c("watchdog")
-
-    has_sv = has("sv_vx")
-    if has_sv:
-        sv_vx, sv_vy, sv_vz = c("sv_vx"), c("sv_vy"), c("sv_vz")
-        sv_p,  sv_q,  sv_r  = c("sv_p"),  c("sv_q"),  c("sv_r")
-
-    has_depth = has("depth_m")
-    if has_depth:
-        depth_raw = c("depth_raw_m")
-        depth     = c("depth_m")
-        vz        = c("vz_m_per_s")
-
-    # Colours
-    BNO_C  = "#00e5ff"
-    BIAS_C = "#ff9800"
-    EKF_C  = "#a259ff"
-    ERR_C  = "#ff4444"
-    LIN_C  = "#00e676"  # linear velocity — green
-    ANG_C  = "#ff6d00"  # angular rate — orange
-    BG     = "#1a1d27"
-
-    # 4 columns: sources / divergence / EKF residual+bias / state vector
-    # 3 top rows for roll/pitch/yaw, then extra rows for diagnostics+depth
-    ncols = 3 if has_sv else 2
-    diag_rows = 1  # bias + mag + Ptrace + watchdog on row 3
-    depth_rows = 1 if has_depth else 0
-    nrows = 3 + diag_rows + depth_rows
-
-    fig_h = 4 * nrows - 1
-    fig = plt.figure(figsize=(6 * ncols, fig_h))
-    fig.patch.set_facecolor("#0f1117")
-    gs = gridspec.GridSpec(nrows, ncols, figure=fig, hspace=0.55, wspace=0.32)
-
-    def ax_style(ax, title, ylabel="deg"):
-        ax.set_facecolor(BG)
-        ax.tick_params(colors="#aaa", labelsize=8)
-        ax.set_title(title, color="white", fontsize=9, pad=5)
-        ax.set_xlabel("time (s)", color="#aaa", fontsize=8)
-        ax.set_ylabel(ylabel, color="#aaa", fontsize=8)
-        for sp in ax.spines.values(): sp.set_edgecolor("#333344")
-        ax.grid(True, color="#2a2a3a", lw=0.5, ls="--")
-
-    labels   = ["Roll", "Pitch", "Yaw"]
-    bno_cols = [bno_r, bno_p, bno_y]
-    f_cols   = [f_r,   f_p,   f_y]
-    e_cols   = [e_r,   e_p,   e_y]
-
-    if has_sv:
-        sv_lin = [sv_vx, sv_vy, sv_vz]
-        sv_ang = [sv_p,  sv_q,  sv_r]
-
-    for i, label in enumerate(labels):
-        ax0 = fig.add_subplot(gs[i, 0])
-        ax0.plot(ts, bno_cols[i], BNO_C, lw=1.6, label="BNO085")
-        ax0.plot(ts, f_cols[i], EKF_C, lw=1.2, ls="--", alpha=0.95, label="ESKF")
-        if label == "Yaw" and (yaw_ok < 0.5).any():
-            ax0.fill_between(ts, bno_cols[i].min()-5, bno_cols[i].max()+5,
-                             where=(yaw_ok<0.5), alpha=0.1, color="#ff9800",
-                             label="mag warming up")
-        ax_style(ax0, f"{label} — BNO085 vs ESKF")
-        ax0.legend(fontsize=7, facecolor=BG, edgecolor="#444", labelcolor="white")
-
-        ax1 = fig.add_subplot(gs[i, 1])
-        rms = np.sqrt(np.mean(e_cols[i]**2))
-        ax1.plot(ts, e_cols[i], ERR_C, lw=1.0, label=f"RMS={rms:.3f}deg")
-        ax1.axhline(0, color="#555566", lw=0.7, ls=":")
-        ax1.fill_between(ts, e_cols[i], alpha=0.15, color=ERR_C)
-        ax_style(ax1, f"{label} Error + bias", ylabel="delta (deg)")
-        ax1t = ax1.twinx()
-        bias_col = [bx, by, bz][i]
-        ax1t.plot(ts, bias_col, BIAS_C, lw=1.0, ls=":", label="bias (deg/s)")
-        ax1t.set_ylabel("bias (deg/s)", color=BIAS_C, fontsize=8)
-        ax1t.tick_params(colors=BIAS_C, labelsize=8)
-        h1, l1 = ax1.get_legend_handles_labels()
-        h2, l2 = ax1t.get_legend_handles_labels()
-        ax1.legend(h1+h2, l1+l2, fontsize=7, facecolor=BG, edgecolor="#444",
-                   labelcolor="white")
-
-        if ncols >= 3 and has_sv:
-            ax2 = fig.add_subplot(gs[i, 2])
-            ax2.plot(ts, sv_lin[i], LIN_C, lw=1.3, label=f"v{'xyz'[i]} (m/s)")
-            ax2.axhline(0, color="#555566", lw=0.6, ls=":")
-            ax_style(ax2, f"State — {label} axis", ylabel="lin vel (m/s)")
-            ax2t = ax2.twinx()
-            ax2t.plot(ts, sv_ang[i], ANG_C, lw=1.0, ls="--",
-                      label=f"{'pqr'[i]} (deg/s)")
-            ax2t.set_ylabel("ang rate (deg/s)", color=ANG_C, fontsize=8)
-            ax2t.tick_params(colors=ANG_C, labelsize=8)
-            h1, l1 = ax2.get_legend_handles_labels()
-            h2, l2 = ax2t.get_legend_handles_labels()
-            ax2.legend(h1+h2, l1+l2, fontsize=7, facecolor=BG, edgecolor="#444",
-                       labelcolor="white")
-
-    ax_b = fig.add_subplot(gs[3, 0])
-    ax_b.plot(ts, bx, "#ff9800", lw=1.2, label="X")
-    ax_b.plot(ts, by, "#00e5ff", lw=1.2, label="Y")
-    ax_b.plot(ts, bz, "#a259ff", lw=1.2, label="Z")
-    ax_b.axhline(0, color="#555566", lw=0.6, ls=":")
-    ax_style(ax_b, "gyro bias estimate", ylabel="deg/s")
-    ax_b.legend(fontsize=7.5, facecolor=BG, edgecolor="#444", labelcolor="white")
-
-    ax_m = fig.add_subplot(gs[3, 1])
-    ax_m.plot(ts, mag_cal, "#ffdd44", lw=1.4, label="mag cal (0-3)")
-    ax_m.axhline(MAG_CAL_MIN, color="#ff4444", lw=1.0, ls="--",
-                 label=f"yaw trust threshold ({MAG_CAL_MIN})")
-    ax_m.set_ylim(-0.2, 3.5); ax_m.set_yticks([0,1,2,3])
-    ax_style(ax_m, "BNO085 mag calibration", ylabel="level")
-    ax_m.legend(fontsize=7.5, facecolor=BG, edgecolor="#444", labelcolor="white")
-
-    if ncols >= 3:
-        ax_p = fig.add_subplot(gs[3, 2])
-        ax_p.plot(ts, div, "#ff9800", lw=1.2, label="divergence")
-        ax_p.axhline(WATCHDOG_DEG, color="#ff4444", lw=1.0, ls="--",
-                     label=f"watchdog ({WATCHDOG_DEG}deg)")
-        if wd.any():
-            ax_p.fill_between(ts, 0, div, where=(wd>0.5), alpha=0.25,
-                              color="#ff4444", label="watchdog active")
-        ax_p.fill_between(ts, 0, div, alpha=0.12, color="#ff9800")
-        ax_style(ax_p, "divergence / watchdog")
-        ax_p.legend(fontsize=7.5, facecolor=BG, edgecolor="#444", labelcolor="white")
-
-    if has_depth:
-        ax_dep = fig.add_subplot(gs[4, 0])
-        ax_dep.plot(ts, depth_raw, "#666688", lw=0.7, alpha=0.6, label="Bar10 raw")
-        ax_dep.plot(ts, depth,     "#00e5ff", lw=1.3,             label="KF depth")
-        ax_dep.invert_yaxis()
-        ax_style(ax_dep, "depth (Bar10 + KF)", ylabel="depth (m)")
-        ax_dep.legend(fontsize=7.5, facecolor=BG, edgecolor="#444", labelcolor="white")
-
-        ax_vz = fig.add_subplot(gs[4, 1])
-        ax_vz.plot(ts, vz, "#a259ff", lw=1.3, label="KF Vz")
-        ax_vz.axhline(0, color="#555566", lw=0.6, ls=":")
-        ax_style(ax_vz, "vertical velocity Vz (from depth KF)", ylabel="Vz (m/s)")
-        ax_vz.legend(fontsize=7.5, facecolor=BG, edgecolor="#444", labelcolor="white")
-
-        if ncols >= 3:
-            ax_p2 = fig.add_subplot(gs[4, 2])
-            ax_p2.semilogy(ts, P_trace, "#a259ff", lw=1.2)
-            ax_style(ax_p2, "EKF covariance trace Tr(P) log", ylabel="Tr(P)")
-            ax_vz = fig.add_subplot(gs[4, 2] if ncols == 3 else gs[4, 1])
-        ax_vz.plot(ts, vz, "#a259ff", lw=1.3, label="KF Vz")
-        ax_vz.axhline(0, color="#555566", lw=0.6, ls=":")
-        ax_style(ax_vz, "vertical velocity Vz (from depth KF)", ylabel="Vz (m/s)")
-        ax_vz.legend(fontsize=7.5, facecolor=BG, edgecolor="#444", labelcolor="white")
-
-    fig.suptitle("Hydrobotics ROV — IMU fusion (ESKF, full pipeline)",
-                 color="white", fontsize=13, fontweight="bold", y=0.998)
-    subtitle_bits = [
-        f"BNO085 @ {BNO_RATE_HZ}Hz",
-        f"ICM predict @ {ICM_RATE_HZ}Hz",
-    ]
-    if has_sv:    subtitle_bits.append("6-DOF state [vx,vy,vz,p,q,r]")
-    if has_depth: subtitle_bits.append("Bar10 depth KF -> Vz")
-    fig.text(0.5, 0.002, "  |  ".join(subtitle_bits),
-             ha="center", color="#888899", fontsize=7)
-
-    plt.savefig(out_path, dpi=150, bbox_inches="tight", facecolor=fig.get_facecolor())
-    plt.close()
-    print(f"[OK] plot saved to {out_path}")
-
-
 # --- args ---
 
-def get_args():
+def get_args(BNO_RATE_HZ, ICM_RATE_HZ, DEPTH_RATE_HZ):
     p = argparse.ArgumentParser()
     p.add_argument("--log",          default="imu_log.csv")
     p.add_argument("--rate",         type=float, default=BNO_RATE_HZ,
@@ -972,12 +125,19 @@ def get_args():
 # --- main ---
 
 def main():
-    args = get_args()
+    depth_config, icm_config, bno_config, file_config,\
+        noise_config, state_vector_config, watchdog_config, stm32_config, mag_cal_min = parse_config()
+    
+    args = get_args(bno_config.get("RATE_HZ", 50), icm_config.get("RATE_HZ", 200),
+                    depth_config.get("RATE_HZ", 20))
+    
     mock = args.mock or _FORCE_MOCK
+    plotter = Plotter(args.bno_rate, args.icm_rate, mag_cal_min, watchdog_config.get("DIV_THRESHOLD_DEG", 30.0))
 
+    
     if args.stm32:
         try:
-            stm = STM32Reader(args.stm32, baud=args.stm32_baud)
+            stm = STM32Reader(args.stm32, state_vector_config, stm32_config, baud=args.stm32_baud)
             # shim wrappers so the rest of the code doesn't care where data comes from
             class _BnoShim:
                 def read(self_): return stm.read_bno()
@@ -993,23 +153,23 @@ def main():
             print(f"[FATAL] STM32 init failed: {e}")
             sys.exit(1)
     else:
-        bno = MockBNO085(args.bno_rate)   if (mock or not BNO_AVAILABLE) else BNO085(args.bno_rate)
-        icm = MockICM20948()              if (mock or not ICM_AVAILABLE) else ICM20948()
+        bno = MockBNO085(bno_config)   if (mock or not BNO_AVAILABLE) else BNO085(bno_config)
+        icm = MockICM20948(icm_config) if (mock or not ICM_AVAILABLE) else ICM20948(icm_config)
         depth_source_override = None
 
-    align    = Alignment()
-    ekf      = ESKF()
-    watchdog = Watchdog()
-    sv       = StateVector()
+    align    = Alignment(file_config.get("ALIGNMENT_FILE", "alignment.json"))
+    ekf      = ESKF(noise_config, mag_cal_min)
+    watchdog = Watchdog(watchdog_config)
+    sv       = StateVector(state_vector_config)
 
     depth_thread = None
-    depth_filter = DepthFilter()
+    depth_filter = DepthFilter(depth_config)
     if not args.no_depth:
         try:
             if depth_source_override is not None:
                 depth_sensor = depth_source_override
             else:
-                depth_sensor = (MockBar10() if (mock or not DEPTH_AVAILABLE) else Bar10())
+                depth_sensor = (MockBar10(depth_config) if (mock or not DEPTH_AVAILABLE) else Bar10(depth_config))
             depth_thread = DepthThread(depth_sensor, depth_filter, hz=args.depth_rate)
         except Exception as e:
             print(f"[WARN] depth sensor init failed ({e}), continuing without")
@@ -1050,7 +210,7 @@ def main():
                 continue
 
             mag_cal = cal["mag"]
-            yaw_ok  = mag_cal >= MAG_CAL_MIN
+            yaw_ok  = mag_cal >= mag_cal_min
             ekf.correct(bno_q, mag_cal, t0)
 
             fused_q, bias_dps, P_trace = ekf.snapshot()
@@ -1129,7 +289,7 @@ def main():
 
     if args.plot:
         out = args.plot_out or args.log.replace(".csv", ".png")
-        make_plot(args.log, out)
+        plotter.make_plot(args.log, out)
 
 
 if __name__ == "__main__":

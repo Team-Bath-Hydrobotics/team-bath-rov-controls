@@ -1,0 +1,48 @@
+{
+ "DEPTH":{
+    "DEPTH_Q_POS": 1e-4,
+    "DEPTH_Q_VEL": 1e-2,
+    "DEPTH_R_MEAS": 1e-3,
+    "DEPTH_RATE_HZ": 20
+ },
+ "BNO":{
+    "BNO085_ADDR_LOW": "0x4A",
+    "BNO085_ADDR_HIGH": "0x4B",
+    "BNO_RATE_HZ": 50
+ },
+ "ICM":{
+    "ICM20948_ADDR_LOW": "0x68",
+    "ICM20948_ADDR_HIGH": "0x69",
+    "ICM_RATE_HZ": 200
+ },
+ "FILES":{
+    "DEPTH_LOG": "depth_log.csv",
+    "IMU_LOG": "imu_log.csv",
+    "PLOT_OUT": "plot.png",
+    "ALIGN_FILE": "imu_align.json",
+    "BIAS_FILE": "imu_bias.json"
+ },
+ "NOISE":{
+    "Q_GYRO": 1e-4,
+    "Q_BIAS": 1e-6,
+    "R_MEAS": 1e-3,
+    "P0_ROT": 1e-2,
+    "P0_BIAS": 1e-4
+ },
+ "STATE_VECTOR":{
+    "GRAVITY": 9.81,
+    "LEAK": 0.995,
+    "ACCEL_DEAD": 0.05,
+    "DEPTH_BLEND": 0.95 
+ },
+ "STM32":{
+    "HEADER":"IMU",
+    "FIELDS":11,
+    "FIELDS_DEPTH":12
+ },
+ "WATCHDOG":{
+    "WATCHDOG_DEG":15,
+    "WATCHDOG_TIME":3.0
+ },
+ "MAG_CAL_MIN": 2
+}

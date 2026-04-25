@@ -39,43 +39,6 @@ unsigned long lastReadTime = 0;
 uint16_t bar10_prom[8];
 bool bar10_initialized = false;
 
-void parseControlVector(String cmd) {
-    // Expects: "X,Y,Z,RX,RY,RZ\n"
-    float vec[6];
-    int idx = 0;
-    int start = 0;
-
-    for (int i = 0; i <= cmd.length() && idx < 6; i++) {
-        if (i == cmd.length() || cmd[i] == ',') {
-            vec[idx++] = cmd.substring(start, i).toFloat();
-            start = i + 1;
-        }
-    }
-
-    if (idx == 6) {
-        // vec[0]=X, vec[1]=Y, vec[2]=Z, vec[3]=RX, vec[4]=RY, vec[5]=RZ
-        // TODO: pass to thruster/motor control logic
-        Serial.print("{\"ack\":\"ok\",\"x\":");
-        Serial.print(vec[0]); Serial.println("}");
-    }
-    else {
-      Serial.println("{\"ack\":\"err\",\"msg\":\"bad_vector\"}");
-    }
-}
-
-String serialBuffer = "";
-void checkSerial() {
-    while (Serial.available()) {
-        char c = Serial.read();
-        if (c == '\n') {
-            serialBuffer.trim();
-            if (serialBuffer.length() > 0) parseControlVector(serialBuffer);
-            serialBuffer = "";
-        } else {
-            serialBuffer += c;
-        }
-    }
-}
 
 //float readAnalogTemperature(uint8_t pin) {
   // Read ADC value from analog pin and convert to temperature (°C)
@@ -502,7 +465,6 @@ void setup() {
 }
 
 void loop() {
-  checkSerial();
 
   unsigned long currentTime = millis();
   if (currentTime - lastReadTime < POLLING_PERIOD) {
