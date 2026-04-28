@@ -6,4 +6,7 @@ authors = ["mbm60 <mbm60@bath.ac.uk>"]
 readme = "README.md"
 package-mode = false
 [tool.poetry.dependencies]
+python = ">=3.10,<4.0"
 pyserial = "^3.5"
+pygame-ce = "^2.5.7"
+python-dotenv = "^1.2.2"

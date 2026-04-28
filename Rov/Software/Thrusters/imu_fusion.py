@@ -14,19 +14,19 @@ import sys
 import time
 import platform
 import numpy as np
-from Rov.Software.Thrusters.Sensors.icm20948 import ICM20948, MockICM20948, ICM_AVAILABLE
-from Rov.Software.Thrusters.Sensors.bno085 import BNO085, MockBNO085, BNO_AVAILABLE
-from Rov.Software.Thrusters.Sensors.bar10 import Bar10, MockBar10, DEPTH_AVAILABLE
-from Rov.Software.Thrusters.Filters.eskf import ESKF
+from Sensors.icm20948 import ICM20948, MockICM20948, ICM_AVAILABLE
+from Sensors.bno085 import BNO085, MockBNO085, BNO_AVAILABLE
+from Sensors.bar10 import Bar10, MockBar10, DEPTH_AVAILABLE
+from Filters.eskf import ESKF
 from alignment import Alignment
 from watchdog import Watchdog
 from state_vector import StateVector
 from stm32reader import STM32Reader
 from plotter import Plotter
-from Rov.Software.Thrusters.Filters.depth_filter import DepthFilter
+from Filters.depth_filter import DepthFilter
 from utils import parse_config, to_euler
-from Rov.Software.Thrusters.Threads.predict_thread import PredictThread
-from Rov.Software.Thrusters.Threads.depth_thread import DepthThread
+from Threads.predict_thread import PredictThread
+from Threads.depth_thread import DepthThread
 # no smbus2/fcntl on windows
 _FORCE_MOCK = platform.system() == "Windows"
 

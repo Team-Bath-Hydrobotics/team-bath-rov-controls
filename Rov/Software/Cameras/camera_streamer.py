@@ -1,0 +1,121 @@
+import json
+from zipfile import Path
+
+import gi
+gi.require_version('Gst', '1.0')
+from gi.repository import Gst, GLib
+
+Gst.init(None)
+
+class CameraStreamer:
+    def __init__(self, logger):
+        cameras_path = Path(__file__).resolve().parent / "cameras.json"
+        with cameras_path.open("r") as f:
+            camera_streamer_config = json.load(f)
+            
+        self.source_config = camera_streamer_config["cameras"]
+        self.ip = camera_streamer_config["streaming"]["ip"]
+        self.port = camera_streamer_config["streaming"]["port"]
+        self.pipelines = []
+        self.loop = GLib.MainLoop()
+        self.logger = logger
+
+    def run(self):
+        for i, (src_name, src_config) in enumerate(self.source_config.items()):
+            pipeline = self.create_pipeline(src_name, src_config, i)
+            self.pipelines.append(pipeline)
+
+        self.logger.info("Starting all pipelines...")
+        for p in self.pipelines:
+            p.set_state(Gst.State.PLAYING)
+
+        try:
+            self.loop.run()
+        except KeyboardInterrupt:
+            self.logger.info("Stopping pipelines...")
+            self.stop()
+
+    def stop(self):
+        for p in self.pipelines:
+            p.set_state(Gst.State.NULL)
+        self.loop.quit()
+
+    def create_pipeline(self, source_str, source_config, i): #encode using gst
+
+        pipeline_str = self.build_pipeline(
+            src_type=source_str.split('_')[0],
+            src_id=source_config["device_id"],
+            width=source_config["width"],
+            height=source_config["height"],
+            framerate=source_config["framerate"],
+            port = self.port + i
+        )
+        pipeline = Gst.parse_launch(pipeline_str)
+
+        bus = pipeline.get_bus()
+        bus.add_signal_watch() # integrates gstreamer into glib main loop, letting callbacks fire
+        bus.connect("message", self.on_message, i)
+
+        return pipeline
+
+    def on_message(self, bus, message, stream_id):
+        msg_type = message.type
+
+        if msg_type == Gst.MessageType.ERROR:
+            err, debug = message.parse_error()
+            self.logger.error(f"[Stream {stream_id}] ERROR: {err}, {debug}")
+
+        elif msg_type == Gst.MessageType.EOS:
+            self.logger.info(f"[Stream {stream_id}] EOS received")
+
+        elif msg_type == Gst.MessageType.ERROR:
+            err, debug = message.parse_error()
+            self.logger.error(f"[Stream {stream_id}] ERROR: {err}, {debug}")
+            self.pipelines[stream_id].set_state(Gst.State.NULL)
+
+    def build_pipeline(self, src_type, src_id, width, height, framerate, port):
+        fr = f"{framerate}/1"
+
+        if src_type == "csi":
+            return f"""
+            nvarguscamerasrc sensor-id={src_id} !
+            video/x-raw(memory:NVMM), width={width}, height={height}, framerate={fr} !
+            nvvidconv !
+            nvv4l2h265enc bitrate=4000000 insert-sps-pps=true iframeinterval=30 !
+            h265parse !
+            mpegtsmux !
+            udpsink host={self.ip} port={port}
+            """
+
+        elif src_type == "usb":
+            return f"""
+            v4l2src device={src_id} !
+            video/x-raw, width={width}, height={height}, framerate={fr} !
+            videoconvert !
+            nvvidconv !
+            video/x-raw(memory:NVMM) !
+            nvv4l2h265enc bitrate=4000000 insert-sps-pps=true iframeinterval=30 !
+            h265parse !
+            mpegtsmux !
+            udpsink host={self.ip} port={port}
+            """
+        
+        """
+        Default encoder settings are not ideal for streaming.
+
+        Add:
+
+        nvv4l2h265enc bitrate=4000000 insert-sps-pps=true iframeinterval=30
+
+        This improves:
+
+        decoder robustness
+        stream recovery
+        
+        CameraStreamer (single process)
+        ├── Pipeline 0 (CSI)
+        ├── Pipeline 1 (CSI)
+        ├── Pipeline 2 (USB)
+        ├── Pipeline 3 (USB)
+        └── GLib MainLoop (drives everything)
+        """

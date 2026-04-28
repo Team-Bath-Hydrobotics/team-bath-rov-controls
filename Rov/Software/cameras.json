@@ -1,0 +1,11 @@
+{   "cameras": {
+            "csi_0": {"device_id": 0, "width": 1920, "height": 1080, "framerate": 30},
+            "csi_1": {"device_id": 1, "width": 1920, "height": 1080, "framerate": 30},
+            "usb_0": {"device_id": "/dev/video0", "width": 1920, "height": 1080, "framerate": 30},
+            "usb_1": {"device_id": "/dev/video1", "width": 1920, "height": 1080, "framerate": 30}
+        },
+    "streaming": {
+            "ip": "0.0.0.0",
+            "port": 5000
+        }
+}

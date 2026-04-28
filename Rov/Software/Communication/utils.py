@@ -1,7 +1,9 @@
 import json
 from pathlib import Path
+
+
 def read_expected_keys():
-    sensors_path = Path(__file__).parent / "sensors.json"
+    sensors_path = Path(__file__).resolve().parent.parent / "sensors.json"
     with open(sensors_path) as f:
         data = json.load(f)
     return set(data["sensors"])
