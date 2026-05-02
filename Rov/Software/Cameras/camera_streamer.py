@@ -80,25 +80,25 @@ class CameraStreamer:
         if src_type == "csi":
             return f"""
             libcamerasrc !
-            video/x-raw, width={width}, height={height}, framerate={fr} !
+            video/x-raw,width={width},height={height},framerate={fr} !
             videoconvert !
-            openh264enc extra-controls="controls,video_bitrate=4000000!
-            h264parse !
-            mpegtsmux !
-            udpsink host={self.ip} port={port}
+            openh264enc bitrate=4000000 complexity=low !
+            h264parse config-interval=1 !
+            rtph264pay config-interval=1 pt=96 !
+            udpsink host={self.ip} port={port} sync=false
             """
 
         elif src_type == "usb":
             return f"""
             v4l2src device={src_id} !
-            video/x-raw, width={width}, height={height}, framerate={fr} !
+            video/x-raw,width={width},height={height},framerate={fr} !
             videoconvert !
-            openh264enc extra-controls="controls,video_bitrate=4000000!
-            h264parse !
-            mpegtsmux !
-            udpsink host={self.ip} port={port}
+            openh264enc bitrate=4000000 complexity=low !
+            h264parse config-interval=1 !
+            rtph264pay config-interval=1 pt=96 !
+            udpsink host={self.ip} port={port} sync=false
             """
-        
+    
         """
         Default encoder settings are not ideal for streaming.
 
