@@ -45,15 +45,22 @@ def main():
                 if not t.is_alive():
                     logger.error("Critical thread exited. Stopping launcher.")
                     stop_event.set()
+                    break
+
+            if stop_event.is_set():
                 break
 
             time.sleep(0.5)
+
     except KeyboardInterrupt:
         logger.info("Shutdown requested (Ctrl+C).")
+
     finally:
         stop_event.set()
+
         for t in threads:
-            t.join()
+            t.join(timeout=5)
+            
         logger.info("System launcher stopped.")
 
 if __name__ == '__main__':
