@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+from time import time
 
 import gi
 gi.require_version('Gst', '1.0')
@@ -21,6 +22,7 @@ class CameraStreamer:
         self.logger = logger
 
     def run(self, stop_event):
+        self.stop_event = stop_event
         for i, (src_name, src_config) in enumerate(self.source_config.items()):
             pipeline = self.create_pipeline(src_name, src_config, i)
             self.pipelines.append(pipeline)
@@ -32,7 +34,8 @@ class CameraStreamer:
         try:
             context = self.loop.get_context()
             while not stop_event.is_set():
-                context.iteration(True)
+                context.iteration(False)
+                time.sleep(0.01)
         except Exception as e:
             self.logger.error(f"CameraStreamer Exception: {e}")
         finally:
@@ -41,8 +44,23 @@ class CameraStreamer:
     
 
     def stop(self):
-        for p in self.pipelines:
+        # Signal GLib to stop receiving events first
+        if hasattr(self, "stop_event"):
+            self.stop_event.set()
+
+        # Stop pipelines
+        for i, p in enumerate(self.pipelines):
+            self.logger.info(f"Stopping pipeline {i}")
             p.set_state(Gst.State.NULL)
+
+        # Drain pending GLib events
+        ctx = GLib.MainContext.default()
+        while ctx.pending():
+            ctx.iteration(False)
+
+        ctx.wakeup()
+
+        # Quit loop
         self.loop.quit()
 
     def create_pipeline(self, source_str, source_config, i): #encode using gst
@@ -72,7 +90,12 @@ class CameraStreamer:
         elif msg_type == Gst.MessageType.ERROR:
             err, debug = message.parse_error()
             self.logger.error(f"[Stream {stream_id}] ERROR: {err}, {debug}")
-            self.pipelines[stream_id].set_state(Gst.State.NULL)
+
+            if stream_id < len(self.pipelines):
+                self.pipelines[stream_id].set_state(Gst.State.NULL)
+
+            if hasattr(self, "stop_event"):
+                self.stop_event.set()
             
     def build_pipeline(self, src_type, src_id, width, height, framerate, port):
         fr = f"{framerate}/1"
