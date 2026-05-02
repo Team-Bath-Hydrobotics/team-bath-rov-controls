@@ -1,5 +1,5 @@
 import json
-from zipfile import Path
+from pathlib import Path
 
 import gi
 gi.require_version('Gst', '1.0')
@@ -20,7 +20,7 @@ class CameraStreamer:
         self.loop = GLib.MainLoop()
         self.logger = logger
 
-    def run(self):
+    def run(self, stop_event):
         for i, (src_name, src_config) in enumerate(self.source_config.items()):
             pipeline = self.create_pipeline(src_name, src_config, i)
             self.pipelines.append(pipeline)
@@ -30,10 +30,15 @@ class CameraStreamer:
             p.set_state(Gst.State.PLAYING)
 
         try:
-            self.loop.run()
-        except KeyboardInterrupt:
-            self.logger.info("Stopping pipelines...")
+            context = self.loop.get_context()
+            while not stop_event.is_set():
+                context.iteration(True)
+        except Exception as e:
+            self.logger.error(f"CameraStreamer Exception: {e}")
+        finally:
+            self.logger.info("Stopping camera pipelines...")
             self.stop()
+    
 
     def stop(self):
         for p in self.pipelines:
@@ -61,28 +66,24 @@ class CameraStreamer:
     def on_message(self, bus, message, stream_id):
         msg_type = message.type
 
-        if msg_type == Gst.MessageType.ERROR:
-            err, debug = message.parse_error()
-            self.logger.error(f"[Stream {stream_id}] ERROR: {err}, {debug}")
-
-        elif msg_type == Gst.MessageType.EOS:
+        if msg_type == Gst.MessageType.EOS:
             self.logger.info(f"[Stream {stream_id}] EOS received")
 
         elif msg_type == Gst.MessageType.ERROR:
             err, debug = message.parse_error()
             self.logger.error(f"[Stream {stream_id}] ERROR: {err}, {debug}")
             self.pipelines[stream_id].set_state(Gst.State.NULL)
-
+            
     def build_pipeline(self, src_type, src_id, width, height, framerate, port):
         fr = f"{framerate}/1"
 
         if src_type == "csi":
             return f"""
-            nvarguscamerasrc sensor-id={src_id} !
-            video/x-raw(memory:NVMM), width={width}, height={height}, framerate={fr} !
-            nvvidconv !
-            nvv4l2h265enc bitrate=4000000 insert-sps-pps=true iframeinterval=30 !
-            h265parse !
+            libcamerasrc !
+            video/x-raw, width={width}, height={height}, framerate={fr} !
+            videoconvert !
+            openh264enc extra-controls="controls,video_bitrate=4000000!
+            h264parse !
             mpegtsmux !
             udpsink host={self.ip} port={port}
             """
@@ -92,10 +93,8 @@ class CameraStreamer:
             v4l2src device={src_id} !
             video/x-raw, width={width}, height={height}, framerate={fr} !
             videoconvert !
-            nvvidconv !
-            video/x-raw(memory:NVMM) !
-            nvv4l2h265enc bitrate=4000000 insert-sps-pps=true iframeinterval=30 !
-            h265parse !
+            openh264enc extra-controls="controls,video_bitrate=4000000!
+            h264parse !
             mpegtsmux !
             udpsink host={self.ip} port={port}
             """
@@ -119,3 +118,25 @@ class CameraStreamer:
         ├── Pipeline 3 (USB)
         └── GLib MainLoop (drives everything)
         """
+        
+        """pipeline_jetson
+        "csi":
+        nvarguscamerasrc sensor-id={src_id} !
+        video/x-raw(memory:NVMM), width={width}, height={height}, framerate={fr} !
+        nvvidconv !
+        nvv4l2h265enc bitrate=4000000 insert-sps-pps=true iframeinterval=30 !
+        h265parse !
+        mpegtsmux !
+        udpsink host={self.ip} port={port}
+
+        "usb":
+        v4l2src device={src_id} !
+        video/x-raw, width={width}, height={height}, framerate={fr} !
+        videoconvert !
+        nvvidconv !
+        video/x-raw(memory:NVMM) !
+        nvv4l2h265enc bitrate=4000000 insert-sps-pps=true iframeinterval=30 !
+        h265parse !
+        mpegtsmux !
+        udpsink host={self.ip} port={port}
+        """ 

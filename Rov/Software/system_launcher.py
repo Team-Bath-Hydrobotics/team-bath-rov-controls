@@ -18,6 +18,7 @@ def main():
     
     bridge = None
     camera_streamer = None
+    threads = []
 
     if parsed_args.camera:
         from Cameras.camera_streamer import CameraStreamer
@@ -28,37 +29,22 @@ def main():
 
     logger.info("Starting threads...")
     stop_event = threading.Event()
-    if bridge is None:
-        logger.info("Telemetry/control bridge disabled.")
-        bridge_thread = None
-    else:
-        bridge_thread = threading.Thread(target=bridge.run, args=(stop_event,), daemon=False)
+    if bridge:
+        threads.append(threading.Thread(target=bridge.run, args=(stop_event,), daemon=False))
         
-    if camera_streamer is None:
-        camera_thread = None
-        logger.info("Camera streaming disabled.")
-    else:
-        camera_thread = threading.Thread(target=camera_streamer.run, args=(stop_event,), daemon=False)
+    if camera_streamer:
+        threads.append(threading.Thread(target=camera_streamer.run, args=(stop_event,), daemon=False))
 
-    if bridge_thread:
-        bridge_thread.start()
-    if camera_thread:
-        camera_thread.start()
+    for t in threads:
+        t.start()
     logger.info("Threads started.")
 
     try:
         while True:
-            bridge_alive = bridge_thread.is_alive() if bridge_thread else False
-            camera_alive = camera_thread.is_alive() if camera_thread else False
-
-            if not bridge_alive and not camera_alive:
-                logger.error("Both threads have exited. Stopping launcher.")
-                break
-            if not bridge_alive:
-                logger.error("Bridge thread exited. Stopping launcher.")
-                break
-            if not camera_alive:
-                logger.error("Camera thread exited. Stopping launcher.")
+            for t in threads:
+                if not t.is_alive():
+                    logger.error("Critical thread exited. Stopping launcher.")
+                    stop_event.set()
                 break
 
             time.sleep(0.5)
@@ -66,10 +52,8 @@ def main():
         logger.info("Shutdown requested (Ctrl+C).")
     finally:
         stop_event.set()
-        if bridge_thread:
-            bridge_thread.join(timeout=3.0)
-        if camera_thread:
-            camera_thread.join(timeout=3.0)
+        for t in threads:
+            t.join()
         logger.info("System launcher stopped.")
 
 if __name__ == '__main__':
