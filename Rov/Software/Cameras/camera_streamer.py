@@ -5,7 +5,8 @@ import subprocess
 import re
 import gi
 gi.require_version('Gst', '1.0')
-from gi.repository import Gst, GLib
+gi.require_version('GstRtspServer', '1.0')
+from gi.repository import Gst, GLib, GstRtspServer
 
 Gst.init(None)
 
@@ -28,6 +29,10 @@ class CameraStreamer:
         self.pipelines = []
         self.loop = GLib.MainLoop()
         self.logger = logger
+        
+        self.server = GstRtspServer.RTSPServer()
+        self.mounts = self.server.get_mount_points()
+        self.server.set_service(f"{self.port}")
 
     def run(self, stop_event):
         self.stop_event = stop_event
@@ -36,15 +41,12 @@ class CameraStreamer:
         if not sources:
             self.logger.error("No valid cameras found")
             return
+        for name, cfg in sources:
+            self.add_rtsp_stream(name, cfg)
 
-        for i, (src_name, src_config) in enumerate(sources):
-            pipeline = self.create_pipeline(src_name, src_config, i)
-            self.pipelines.append(pipeline)
+        self.server.attach(None)
 
-        self.logger.info(f"Starting {len(self.pipelines)} pipelines")
-        for p in self.pipelines:
-            p.set_state(Gst.State.PLAYING)
-            time.sleep(0.2)
+        self.logger.info("RTSP server running")
 
         try:
             context = self.loop.get_context()
@@ -56,57 +58,29 @@ class CameraStreamer:
         finally:
             self.logger.info("Stopping camera pipelines...")
             self.stop()
-    
+            
+    def add_rtsp_stream(self, name, cfg):
+        width = cfg["width"]
+        height = cfg["height"]
+        framerate = cfg["framerate"]
+        src_type = name.split("_")[0]
+        device = cfg.get("device_id")
+
+        pipeline = self.build_pipeline(src_type, device, width, height, framerate)
+
+        factory = GstRtspServer.RTSPMediaFactory()
+        factory.set_launch(pipeline)
+        factory.set_shared(True)
+
+        mount_path = f"/{name}"
+        self.mounts.add_factory(mount_path, factory)
+
+        self.logger.info(f"RTSP stream added: rtsp://<pi-ip>:{self.port}{mount_path}")
+
 
     def stop(self):
-        # Signal GLib to stop receiving events first
-        if hasattr(self, "stop_event"):
-            self.stop_event.set()
-
-        # Stop pipelines
-        for i, p in enumerate(self.pipelines):
-            self.logger.info(f"Stopping pipeline {i}")
-            p.set_state(Gst.State.NULL)
-
-        # Drain pending GLib events
-        ctx = GLib.MainContext.default()
-        while ctx.pending():
-            ctx.iteration(False)
-
-        ctx.wakeup()
-
-        # Quit loop
+        self.logger.info("Stopping RTSP server")
         self.loop.quit()
-
-    def create_pipeline(self, source_str, source_config, i):
-        src_type = source_str.split('_')[0]
-
-        src_id = source_config.get("device_id")
-
-        # STRICT: config is authoritative (no silent fallback hiding bugs)
-        width = source_config.get("width")
-        height = source_config.get("height")
-        framerate = source_config.get("framerate")
-
-        if None in (width, height, framerate):
-            raise ValueError(f"Missing camera config for {source_str}: {source_config}")
-
-        pipeline_str = self.build_pipeline(
-            src_type=src_type,
-            src_id=src_id,
-            width=width,
-            height=height,
-            framerate=framerate,
-            port=self.port + i
-        )
-
-        pipeline = Gst.parse_launch(pipeline_str)
-
-        bus = pipeline.get_bus()
-        bus.add_signal_watch()
-        bus.connect("message", self.on_message, i)
-
-        return pipeline
 
     def on_message(self, bus, message, stream_id):
         msg_type = message.type
@@ -124,34 +98,27 @@ class CameraStreamer:
             if hasattr(self, "stop_event"):
                 self.stop_event.set()
             
-    def build_pipeline(self, src_type, src_id, width, height, framerate, port):
+    def build_pipeline(self, src_type, src_id, width, height, framerate):
         fr = f"{framerate}/1"
-        print(self.ip)
+
         if src_type == "csi":
-            # stereo HAT outputs composite frame already (side-by-side)
             return f"""
-            libcamerasrc !
-            video/x-raw,format=NV12,width={width},height={height},framerate={fr} !
-            videoconvert !
-            x264enc tune=zerolatency speed-preset=ultrafast key-int-max=15 bitrate=4000 intra-refresh=true byte-stream=true !
-            h264parse config-interval=1 !
-            rtph264pay config-interval=1 pt=96 aggregate-mode=zero-latency !
-            udpsink host={self.ip} port={port} sync=false async=false
+            ( libcamerasrc !
+              video/x-raw,format=NV12,width={width},height={height},framerate={fr} !
+              videoconvert !
+              x264enc tune=zerolatency speed-preset=ultrafast key-int-max=15 bframes=0 !
+              rtph264pay name=pay0 pt=96 )
             """
 
         elif src_type == "usb":
-            if not src_id:
-                raise ValueError("USB camera requires device_id")
-
             return f"""
-            v4l2src device={src_id} !
-            video/x-raw,width={width},height={height},framerate={fr} !
-            videoconvert !
-            x264enc tune=zerolatency speed-preset=ultrafast key-int-max=15 bitrate=4000 intra-refresh=true byte-stream=true !
-            h264parse config-interval=1 !
-            rtph264pay config-interval=1 pt=96 aggregate-mode=zero-latency !
-            udpsink host={self.ip} port={port} sync=false async=false
+            ( v4l2src device={src_id} !
+              video/x-raw,width={width},height={height},framerate={fr} !
+              videoconvert !
+              x264enc tune=zerolatency speed-preset=ultrafast key-int-max=15 bframes=0 !
+              rtph264pay name=pay0 pt=96 )
             """
+
         else:
             raise ValueError(f"Unknown source type: {src_type}")
             
