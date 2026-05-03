@@ -126,14 +126,14 @@ class CameraStreamer:
             
     def build_pipeline(self, src_type, src_id, width, height, framerate, port):
         fr = f"{framerate}/1"
-
+        print(self.ip)
         if src_type == "csi":
             # stereo HAT outputs composite frame already (side-by-side)
             return f"""
             libcamerasrc !
             video/x-raw,format=NV12,width={width},height={height},framerate={fr} !
             videoconvert !
-            x264enc tune=zerolatency speed-preset=ultrafast key-int-max=15 bitrate=4000 intra-refresh=true byte-stream=true option-string="keyint=15:min:keyint=1:scenecut=0"!
+            x264enc tune=zerolatency speed-preset=ultrafast key-int-max=15 bitrate=4000 intra-refresh=true byte-stream=true !
             h264parse config-interval=1 !
             rtph264pay config-interval=1 pt=96 aggregate-mode=zero-latency !
             udpsink host={self.ip} port={port} sync=false async=false
@@ -147,7 +147,7 @@ class CameraStreamer:
             v4l2src device={src_id} !
             video/x-raw,width={width},height={height},framerate={fr} !
             videoconvert !
-            x264enc tune=zerolatency speed-preset=ultrafast key-int-max=15 bitrate=4000 intra-refresh=true byte-stream=true option-string="keyint=15:min:keyint=1:scenecut=0"!
+            x264enc tune=zerolatency speed-preset=ultrafast key-int-max=15 bitrate=4000 intra-refresh=true byte-stream=true !
             h264parse config-interval=1 !
             rtph264pay config-interval=1 pt=96 aggregate-mode=zero-latency !
             udpsink host={self.ip} port={port} sync=false async=false
