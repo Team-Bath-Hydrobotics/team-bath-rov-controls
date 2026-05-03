@@ -133,10 +133,10 @@ class CameraStreamer:
             libcamerasrc !
             video/x-raw,format=NV12,width={width},height={height},framerate={fr} !
             videoconvert !
-            x264enc tune=zerolatency speed-preset=ultrafast key-int-max=15 bitrate=4000 intra-refresh=true byte-stream=true !
+            x264enc tune=zerolatency speed-preset=ultrafast key-int-max=15 bitrate=4000 intra-refresh=true byte-stream=true option-string="keyint=15:min:keyint=1:scenecut=0"!
             h264parse config-interval=1 !
-            rtph264pay config-interval=1 pt=96 !
-            udpsink host={self.ip} port={port} sync=false
+            rtph264pay config-interval=1 pt=96 aggregate-mode=zero-latency !
+            udpsink host={self.ip} port={port} sync=false async=false
             """
 
         elif src_type == "usb":
@@ -147,9 +147,10 @@ class CameraStreamer:
             v4l2src device={src_id} !
             video/x-raw,width={width},height={height},framerate={fr} !
             videoconvert !
-            x264enc tune=zerolatency speed-preset=ultrafast key-int-max=15 bitrate=4000 !
-            rtph264pay config-interval=1 pt=96 !
-            udpsink host={self.ip} port={port} sync=false
+            x264enc tune=zerolatency speed-preset=ultrafast key-int-max=15 bitrate=4000 intra-refresh=true byte-stream=true option-string="keyint=15:min:keyint=1:scenecut=0"!
+            h264parse config-interval=1 !
+            rtph264pay config-interval=1 pt=96 aggregate-mode=zero-latency !
+            udpsink host={self.ip} port={port} sync=false async=false
             """
         else:
             raise ValueError(f"Unknown source type: {src_type}")
