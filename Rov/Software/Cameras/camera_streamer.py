@@ -114,7 +114,7 @@ class CameraStreamer:
         elif src_type == "usb":
             if fmt == "h264":
                 return f"( v4l2src device={src_id} is-live=true do-timestamp=true ! " \
-                        f"video/x-h264,width={width},height={height},framerate={fr} ! " \
+                        f"video/x-h264,width={width},height={height} ! " \
                         f"queue ! " \
                         f"h264parse config-interval=1 ! " \
                         f"rtph264pay name=pay0 pt=96 config-interval=1 )"
