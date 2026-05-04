@@ -70,6 +70,7 @@ class CameraStreamer:
         pipeline = self.build_pipeline(src_type, device, width, height, framerate, fmt)
 
         factory = GstRtspServer.RTSPMediaFactory()
+        factory.set_launch(pipeline)
         factory.set_shared(True)              # KEY: single pipeline instance
         factory.set_eos_shutdown(False)       # prevent restart loops
         factory.set_latency(100)              # stabilises jitter buffer
@@ -107,11 +108,13 @@ class CameraStreamer:
         if src_type == "csi":
             return f"""
             ( libcamerasrc !
-            video/x-raw,format=NV12,width={width},height={height},framerate={fr} !
-            v4l2convert !
-            v4l2h264enc bitrate=4000000 control-rate=1 iframe-period=30 !
-            h264parse config-interval=1 !
-            rtph264pay name=pay0 pt=96 config-interval=1 )
+              video/x-raw,format=NV12,width={width},height={height},framerate={fr} !
+              queue !
+              videoconvert !
+              queue !
+              x264enc tune=zerolatency speed-preset=ultrafast key-int-max=30 bframes=0 bitrate=4000 !
+              h264parse config-interval=1 !
+              rtph264pay name=pay0 pt=96 config-interval=1 )
             """
 
         elif src_type == "usb":
@@ -119,9 +122,11 @@ class CameraStreamer:
             if fmt == "h264":
                 return f"""
                 ( v4l2src device={src_id} is-live=true do-timestamp=true !
-                video/x-h264,stream-format=byte-stream,width={width},height={height},framerate={fr} !
-                h264parse config-interval=1 !
-                rtph264pay name=pay0 pt=96 config-interval=1 )
+                  video/x-h264 !
+                  queue !
+                  h264parse !
+                  queue !
+                  rtph264pay name=pay0 pt=96 config-interval=1 )
                 """
 
             elif fmt == "mjpeg":
@@ -136,7 +141,7 @@ class CameraStreamer:
                 """
 
             else:
-                raise ValueError(f"Unsupported format: {fmt}")
+                raise ValueError(f"[PIPELINE] Unsupported format: {fmt}")
 
         else:
             raise ValueError(f"Unknown source type: {src_type}")
@@ -178,12 +183,13 @@ class CameraStreamer:
 
             if not self.is_real_capture_device(dev):
                 continue
-
-            devices.append({
-                "device_id": dev,
-                "name": name,
-                "format": self.get_device_format(dev)
-            })
+            fmt = self.get_device_format(dev)
+            if fmt in ("h264","mjpeg"):
+                devices.append({
+                    "device_id": dev,
+                    "name": name,
+                    "format": self.get_device_format(dev)
+                })
 
         return devices
         
@@ -280,50 +286,3 @@ class CameraStreamer:
             self.logger.info(f"[DISCOVERY] USB matched: {dev['device_id']} -> {name}")
 
         return sources
-        """
-        
-                        ( v4l2src device={src_id} is-live=true do-timestamp=true !
-                        video/x-h264,stream-format=byte-stream,width={width},height={height},framerate={fr} !
-                        h264parse config-interval=1 !
-                        rtph264pay name=pay0 pt=96 config-interval=1 )
-                        
-        Default encoder settings are not ideal for streaming.
-
-        Add:
-
-        nvv4l2h265enc bitrate=4000000 insert-sps-pps=true iframeinterval=30
-
-        This improves:
-
-        decoder robustness
-        stream recovery
-        
-        CameraStreamer (single process)
-        ├── Pipeline 0 (CSI)
-        ├── Pipeline 1 (CSI)
-        ├── Pipeline 2 (USB)
-        ├── Pipeline 3 (USB)
-        └── GLib MainLoop (drives everything)
-        """
-        
-        """pipeline_jetson
-        "csi":
-        nvarguscamerasrc sensor-id={src_id} !
-        video/x-raw(memory:NVMM), width={width}, height={height}, framerate={fr} !
-        nvvidconv !
-        nvv4l2h265enc bitrate=4000000 insert-sps-pps=true iframeinterval=30 !
-        h265parse !
-        mpegtsmux !
-        udpsink host={self.ip} port={port}
-
-        "usb":
-        v4l2src device={src_id} !
-        video/x-raw, width={width}, height={height}, framerate={fr} !
-        videoconvert !
-        nvvidconv !
-        video/x-raw(memory:NVMM) !
-        nvv4l2h265enc bitrate=4000000 insert-sps-pps=true iframeinterval=30 !
-        h265parse !
-        mpegtsmux !
-        udpsink host={self.ip} port={port}
-        """ 
