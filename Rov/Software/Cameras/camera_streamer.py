@@ -70,8 +70,10 @@ class CameraStreamer:
         pipeline = self.build_pipeline(src_type, device, width, height, framerate, fmt)
 
         factory = GstRtspServer.RTSPMediaFactory()
-        factory.set_launch(pipeline)
-        factory.set_shared(True)
+        factory.set_shared(True)              # KEY: single pipeline instance
+        factory.set_eos_shutdown(False)       # prevent restart loops
+        factory.set_latency(100)              # stabilises jitter buffer
+        factory.set_buffer_size(4096)
 
         mount_path = f"/{name}"
         self.mounts.add_factory(mount_path, factory)
@@ -105,26 +107,36 @@ class CameraStreamer:
         if src_type == "csi":
             return f"""
             ( libcamerasrc !
-              video/x-raw,format=NV12,width={width},height={height},framerate={fr} !
-              videoconvert !
-              x264enc tune=zerolatency speed-preset=ultrafast key-int-max=15 bframes=0 !
-              rtph264pay name=pay0 pt=96 )
+            video/x-raw,format=NV12,width={width},height={height},framerate={fr} !
+            v4l2convert !
+            v4l2h264enc bitrate=4000000 control-rate=1 iframe-period=30 !
+            h264parse config-interval=1 !
+            rtph264pay name=pay0 pt=96 config-interval=1 )
             """
 
         elif src_type == "usb":
+
             if fmt == "h264":
-                return f"( v4l2src device={src_id} is-live=true do-timestamp=true ! " \
-                        f"video/x-h264,width={width},height={height} ! " \
-                        f"queue ! " \
-                        f"h264parse config-interval=1 ! " \
-                        f"rtph264pay name=pay0 pt=96 config-interval=1 )"
+                return f"""
+                ( v4l2src device={src_id} is-live=true do-timestamp=true !
+                video/x-h264,stream-format=byte-stream,width={width},height={height},framerate={fr} !
+                h264parse config-interval=1 !
+                rtph264pay name=pay0 pt=96 config-interval=1 )
+                """
+
+            elif fmt == "mjpeg":
+                return f"""
+                ( v4l2src device={src_id} is-live=true do-timestamp=true !
+                image/jpeg,width={width},height={height},framerate={fr} !
+                jpegdec !
+                videoconvert !
+                v4l2h264enc bitrate=2000000 control-rate=1 iframe-period=30 !
+                h264parse config-interval=1 !
+                rtph264pay name=pay0 pt=96 config-interval=1 )
+                """
+
             else:
-                return f"( v4l2src device={src_id} is-live=true do-timestamp=true ! " \
-                    f"image/jpeg,width={width},height={height},framerate=30/1 ! " \
-                    f"queue ! jpegdec ! videoconvert ! " \
-                    f"x264enc tune=zerolatency speed-preset=ultrafast key-int-max=15 bframes=0 bitrate=2048 ! " \
-                    f"h264parse config-interval=1 ! " \
-                    f"rtph264pay name=pay0 pt=96 config-interval=1 )"
+                raise ValueError(f"Unsupported format: {fmt}")
 
         else:
             raise ValueError(f"Unknown source type: {src_type}")
@@ -269,6 +281,12 @@ class CameraStreamer:
 
         return sources
         """
+        
+                        ( v4l2src device={src_id} is-live=true do-timestamp=true !
+                        video/x-h264,stream-format=byte-stream,width={width},height={height},framerate={fr} !
+                        h264parse config-interval=1 !
+                        rtph264pay name=pay0 pt=96 config-interval=1 )
+                        
         Default encoder settings are not ideal for streaming.
 
         Add:
