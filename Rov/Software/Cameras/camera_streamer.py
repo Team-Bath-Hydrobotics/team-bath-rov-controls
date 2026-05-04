@@ -65,8 +65,9 @@ class CameraStreamer:
         framerate = cfg["framerate"]
         src_type = name.split("_")[0]
         device = cfg.get("device_id")
+        fmt = cfg.get("format", "mjpeg")
 
-        pipeline = self.build_pipeline(src_type, device, width, height, framerate)
+        pipeline = self.build_pipeline(src_type, device, width, height, framerate, fmt)
 
         factory = GstRtspServer.RTSPMediaFactory()
         factory.set_launch(pipeline)
@@ -98,7 +99,7 @@ class CameraStreamer:
             if hasattr(self, "stop_event"):
                 self.stop_event.set()
             
-    def build_pipeline(self, src_type, src_id, width, height, framerate):
+    def build_pipeline(self, src_type, src_id, width, height, framerate, fmt):
         fr = f"{framerate}/1"
 
         if src_type == "csi":
@@ -111,17 +112,42 @@ class CameraStreamer:
             """
 
         elif src_type == "usb":
-            return f"""
-            ( v4l2src device={src_id} !
-              video/x-raw,width={width},height={height},framerate={fr} !
-              videoconvert !
-              x264enc tune=zerolatency speed-preset=ultrafast key-int-max=15 bframes=0 !
-              rtph264pay name=pay0 pt=96 )
-            """
+            if fmt == "h264":
+                return f"""
+                ( v4l2src device={src_id} !
+                  video/x-h264,width={width},height={height} !
+                  h264parse !
+                  rtph264pay name=pay0 pt=96 )
+                """
+            else:
+                return f"""
+                ( v4l2src device={src_id} !
+                  image/jpeg,width={width},height={height} !
+                  jpegdec !
+                  videoconvert !
+                  x264enc tune=zerolatency speed-preset=ultrafast key-int-max=15 bframes=0 !
+                  rtph264pay name=pay0 pt=96 )
+                """
 
         else:
             raise ValueError(f"Unknown source type: {src_type}")
-            
+    
+    def get_device_format(self, dev):
+        try:
+            out = subprocess.check_output(
+                ["v4l2-ctl", "-d", dev, "--all"],
+                stderr=subprocess.DEVNULL
+            ).decode()
+
+            if "Pixel Format      : 'H264'" in out:
+                return "h264"
+            elif "Pixel Format      : 'MJPG'" in out:
+                return "mjpeg"
+        except:
+            pass
+
+        return "unknown"
+    
     def discover_usb_devices(self):
         base_cmd = Path("/sys/class/video4linux")
 
@@ -146,7 +172,8 @@ class CameraStreamer:
 
             devices.append({
                 "device_id": dev,
-                "name": name
+                "name": name,
+                "format": self.get_device_format(dev)
             })
 
         return devices
@@ -196,13 +223,7 @@ class CameraStreamer:
             ).decode()
 
             caps_ok = "Video Capture" in out
-            no_meta = "Metadata" not in out
-            not_output = "Video Output" not in out
-
-            # extra hard filter: must expose streaming formats
-            has_format = "Format Video Capture" in out
-
-            return caps_ok and no_meta and not_output and has_format
+            return caps_ok
 
         except:
             return False
@@ -226,6 +247,7 @@ class CameraStreamer:
 
         # USB (config-driven binding)
         usb_devices = hardware["usb"]
+        usb_devices.sort(key=lambda d: 0 if d["format"] == "h264" else 1)
 
         usb_index = 0
         for name, cfg in self.source_config.items():
