@@ -31,14 +31,11 @@ import threading
 from .controller_processor import ControllerProcessor
 from .utils import read_expected_keys, validate_serial_packet
 # --------------------- configuration ---------------------
-# Load .env from this file's folder (or parents if needed)
-load_dotenv(dotenv_path=Path(__file__).with_name(".env"))
-
-HOST = os.getenv("ROV_CONTROLLER_HOST", "0.0.0.0")
-PORT = int(os.getenv("ROV_CONTROLLER_PORT", "5005"))
+communication_path = Path(__file__).resolve().parent / "communication.json"
+with communication_path.open("r") as f:
+    communication_config = json.load(f)
 
 UPDATE_RATE_HZ = 0.5         # how often to send commands
-
 
 # Network packing: 6 float32 values
 VECTOR_STRUCT = struct.Struct("!6f")   # network byte order, 6 floats
@@ -68,6 +65,7 @@ def send_vector(conn: socket.socket, vector: list[float]) -> None:
     payload = VECTOR_STRUCT.pack(*vector)
     header = LENGTH_STRUCT.pack(len(payload))
     conn.sendall(header + payload)
+    print(f"Sent control vector: {vector}")
 
 def receive_telemetry(conn: socket.socket, stop_event: threading.Event):
     """Receive JSON sensor data from Jetson and print it"""
@@ -142,14 +140,16 @@ def run_server():
     # IMPORTANT: pygame init / event pump must stay on main thread on macOS
     controller_processor = ControllerProcessor()
     stop_event = threading.Event()
+    host = communication_config["host"]
+    port = communication_config["port"]
 
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        s.bind((HOST, PORT))
+        s.bind((host, port))
         s.listen(1)
-        print(f"Server listening on port {PORT}...")
+        print(f"Server listening on {host}:{port}...")
         conn, addr = s.accept()
-        print(f"Jetson connected from {addr}")
+        print(f"Client device connected from {addr}")
 
         with conn:
             t_rx = threading.Thread(

@@ -21,3 +21,13 @@ Run the camera streamer (locally or on the jetson)
 
 Run the laptop server on a competition laptop
 `poetry run python -m Communication.laptop_server`
+
+## Camera test
+ffplay -rtsp_transport udp \
+-analyzeduration 0 \
+-probesize 32 \
+-fflags nobuffer \
+-flags low_delay \
+-framedrop \
+-sync ext \
+rtsp://138.38.246.166:8554/csi_0

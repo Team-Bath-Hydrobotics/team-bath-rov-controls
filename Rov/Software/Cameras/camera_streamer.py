@@ -113,21 +113,18 @@ class CameraStreamer:
 
         elif src_type == "usb":
             if fmt == "h264":
-                return f"""
-                ( v4l2src device={src_id} !
-                  video/x-h264,width={width},height={height} !
-                  h264parse !
-                  rtph264pay name=pay0 pt=96 )
-                """
+                return f"( v4l2src device={src_id} is-live=true do-timestamp=true ! " \
+                        f"video/x-h264,width={width},height={height},framerate={fr} ! " \
+                        f"queue ! " \
+                        f"h264parse config-interval=1 ! " \
+                        f"rtph264pay name=pay0 pt=96 config-interval=1 )"
             else:
-                return f"""
-                ( v4l2src device={src_id} !
-                  image/jpeg,width={width},height={height} !
-                  jpegdec !
-                  videoconvert !
-                  x264enc tune=zerolatency speed-preset=ultrafast key-int-max=15 bframes=0 !
-                  rtph264pay name=pay0 pt=96 )
-                """
+                return f"( v4l2src device={src_id} is-live=true do-timestamp=true ! " \
+                    f"image/jpeg,width={width},height={height},framerate=30/1 ! " \
+                    f"queue ! jpegdec ! videoconvert ! " \
+                    f"x264enc tune=zerolatency speed-preset=ultrafast key-int-max=15 bframes=0 bitrate=2048 ! " \
+                    f"h264parse config-interval=1 ! " \
+                    f"rtph264pay name=pay0 pt=96 config-interval=1 )"
 
         else:
             raise ValueError(f"Unknown source type: {src_type}")
