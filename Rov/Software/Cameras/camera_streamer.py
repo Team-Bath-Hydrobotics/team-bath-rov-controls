@@ -261,6 +261,7 @@ class CameraStreamer:
 
             cfg = dict(cfg)
             cfg["device_id"] = dev["device_id"]
+            cfg["format"] = dev["format"]
 
             sources.append((name, cfg))
 
