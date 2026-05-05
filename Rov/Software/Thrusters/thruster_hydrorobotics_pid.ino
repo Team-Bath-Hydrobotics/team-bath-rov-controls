@@ -79,6 +79,7 @@ float toScaled(float val) {
 void setup() {
   Serial.begin(BAUD_RATE);
   last_time = millis();
+  last_cmd_time = millis();
 
    // attach each ESC to its pin
   for (int i = 0; i < 6; i++) {

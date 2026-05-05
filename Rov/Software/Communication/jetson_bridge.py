@@ -55,10 +55,13 @@ class JetsonBridge:
         while not stop_event.is_set():
             try:
                 with ser_lock:
-                    if not ser.in_waiting:
-                        time.sleep(0.005) # avoid busy wait if no data
-                        continue
-
+                    waiting = ser.in_waiting
+                
+                if not waiting:
+                    time.sleep(0.005) # avoid busy wait if no data
+                    continue
+                
+                with ser_lock:
                     raw = ser.readline().decode('utf-8', errors='ignore').strip()
                     self.send_packet(sock, raw)
             except (BrokenPipeError, OSError):

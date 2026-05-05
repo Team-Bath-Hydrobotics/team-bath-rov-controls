@@ -41,11 +41,10 @@ def main():
 
     try:
         while True:
-            for t in threads:
-                if not t.is_alive():
-                    logger.error("Critical thread exited. Stopping launcher.")
-                    stop_event.set()
-                    break
+            if any(not t.is_alive() for t in threads):
+                logger.error("Critical thread exited. Stopping.")
+                stop_event.set()
+                break
 
             if stop_event.is_set():
                 break
