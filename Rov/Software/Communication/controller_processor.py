@@ -40,6 +40,10 @@ ROLL_AXIS = 5
 
 BUTTON_ROLL_LEFT = 9   # e.g. LB
 BUTTON_ROLL_RIGHT = 10  # e.g. RB
+BUTTON_OPEN_GRIPPER = 11 # e.g. DPAD up
+BUTTON_CLOSE_GRIPPER = 12 # e.g. DPAD down
+BUTTON_CCW_WRIST = 13 # e.g. DPAD left
+BUTTON_CW_WRIST = 14 # e.g. DPAD right
 
 ROLL_BUTTON_VALUE = 1.0  # output when pressed
 
@@ -56,6 +60,10 @@ INVERT = {
 class ControllerProcessor:
     """
     Reads joystick state and maps to velocity vector [X, Y, Z, RX, RY, RZ] in [-1, 1].
+    left stick x is left right, up down is y forward back
+    right stick is ry and rz respectively for pitch and yaw
+    r1 is roll right r2 is roll left 
+    r2 is z up, l2 is z down
     """
     def __init__(self):
         self.js = self.init_joystick()
@@ -115,6 +123,32 @@ class ControllerProcessor:
         # Vector order: [X, Y, Z, RX, RY, RZ] = [strafe, forward, up, roll, pitch, yaw]
         return [x, y, z, roll, pitch, yaw]
     
+    def read_gripper(self) -> tuple[float, float]:
+        """
+        Returns (grip, wrist) in [-1, 1]
+        grip:  +1 close, -1 open
+        wrist: +1 ClockWise,    -1 CounterClockWise
+        """
+
+        open_gripper = self.get_button_safe(self.js, BUTTON_OPEN_GRIPPER)
+        close_gripper = self.get_button_safe(self.js, BUTTON_CLOSE_GRIPPER)
+        ccw_wrist = self.get_button_safe(self.js, BUTTON_CCW_WRIST)
+        cw_wrist = self.get_button_safe(self.js, BUTTON_CW_WRIST)
+
+        grip = (open_gripper - close_gripper) * 1.0
+        grip = max(-1.0, min(1.0, grip))
+        wrist = (cw_wrist - ccw_wrist) * 1.0
+        wrist = max(-1.0, min(1.0, wrist))
+
+        return grip, wrist
+
+    def read_full_command(self) -> list[float]:
+        base = self.read_velocity_vector()  # [X, Y, Z, RX, RY, RZ]
+        grip, wrist = self.read_gripper()
+
+        # Extend to 8-DOF command
+        return base + [grip, wrist]
+    
     def apply_deadzone(self, value: float, dz: float) -> float:
         """Zero small values to remove noise."""
         return 0.0 if abs(value) < dz else value
@@ -159,8 +193,10 @@ class ControllerProcessor:
         """Return a string with joystick details for debugging."""
         axes = [f"{i}:{self.js.get_axis(i):+0.3f}" for i in range(self.js.get_numaxes())]
         buttons = [f"{i}:{self.js.get_button(i)}" for i in range(self.js.get_numbuttons())]
+        hats = [f"{i}:{self.js.get_hat(i)}" for i in range(self.js.get_numhats())]
         print("axes:", " ".join(axes))
         print("btns:", " ".join(buttons))
+        print("hats:", " ".join(hats))
         print("vec: ", " ".join(f"{v:+0.3f}" for v in vector))
         print("-" * 60)
     

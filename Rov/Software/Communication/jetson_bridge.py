@@ -1,5 +1,6 @@
 import errno
 import json
+from pathlib import Path
 import socket
 import struct
 import threading
@@ -7,18 +8,9 @@ import serial  # pyserial
 import time
 
 from .utils import read_expected_keys, validate_serial_packet
-
-# Configuration
-LAPTOP_IP = '172.26.40.208'  # change to your laptop's IP on the same network
-LAPTOP_PORT = 5005
-
-# Serial settings
-SERIAL_DEVICE = '/dev/ttyTHS0'  # or whichever UART you’re using
-BAUD_RATE = 115200  # you can choose appropriate baud
-
-# Must match controller_server.py: network byte order, 6 x float32 + uint64 length prefix
+# Must match controller_server.py: network byte order, 8 x float32 + uint64 length prefix
 LENGTH_STRUCT = struct.Struct("!Q")
-VECTOR_STRUCT = struct.Struct("!6f")
+VECTOR_STRUCT = struct.Struct("!8f")
 VEC_SIZE = VECTOR_STRUCT.size
 LENGTH_SIZE = LENGTH_STRUCT.size
 EXPECTED_SENSOR_KEYS = read_expected_keys()  # set of expected keys in telemetry JSON packets
@@ -29,12 +21,22 @@ class JetsonBridge:
     """
     def __init__(self, logger):
         self.logger = logger
+        communication_path = Path(__file__).resolve().parent / "communication.json"
+        with communication_path.open("r") as f:
+            communication_config = json.load(f) 
+        self.host = communication_config["network"]["host"]
+        self.port = communication_config["network"]["port"]
+        self.serial_device = communication_config["serial"]["device"]
+        self.baud_rate = communication_config["serial"]["baud_rate"]
+        self.reconnect_delay = communication_config["network"].get("client_reconnect_delay", 5)
 
     def recv_exact(self, sock: socket.socket, n: int, stop_event: threading.Event) -> bytes:
         buf = b""
         while len(buf) < n and not stop_event.is_set():
             try:
                 chunk = sock.recv(n - len(buf))
+            except socket.timeout:
+                continue  # allow loop to check stop_event
             except OSError as e:
                 # socket closed during shutdown
                 if e.errno == errno.EBADF:
@@ -54,6 +56,7 @@ class JetsonBridge:
             try:
                 with ser_lock:
                     if not ser.in_waiting:
+                        time.sleep(0.005) # avoid busy wait if no data
                         continue
 
                     raw = ser.readline().decode('utf-8', errors='ignore').strip()
@@ -75,6 +78,9 @@ class JetsonBridge:
             while not stop_event.is_set():
                 header = self.recv_exact(sock, LENGTH_SIZE, stop_event)
                 payload_len = LENGTH_STRUCT.unpack(header)[0]
+                if payload_len != VEC_SIZE:
+                    raise ConnectionError(f"Invalid payload size: {payload_len}")
+                
                 buf = self.recv_exact(sock, payload_len, stop_event)
                 vec = VECTOR_STRUCT.unpack(buf)
                 self.logger.info(f"Received vector: {vec}")
@@ -95,9 +101,6 @@ class JetsonBridge:
         except (ConnectionError, KeyboardInterrupt) as e:
             if not stop_event.is_set():
                 self.logger.info(f"Connection ended: {e}")
-        finally:
-            ser.close()
-            self.logger.info("Serial closed")
 
     def laptop_to_print(self, sock: socket.socket, stop_event: threading.Event):
         """For testing without serial: just print received vectors"""
@@ -140,53 +143,77 @@ class JetsonBridge:
 
     def init_serial(self):
         try:
-            self.logger.info(f"Opening serial port {SERIAL_DEVICE} at {BAUD_RATE} baud...")
-            ser = serial.Serial(SERIAL_DEVICE, BAUD_RATE, timeout=1)
-            self.logger.info(f"Opened serial {SERIAL_DEVICE} at {BAUD_RATE} baud")
+            self.logger.info(f"Opening serial port {self.serial_device} at {self.baud_rate} baud...")
+            ser = serial.Serial(self.serial_device, self.baud_rate, timeout=1)
+            self.logger.info(f"Opened serial {self.serial_device} at {self.baud_rate} baud")
             ser_lock = threading.Lock()  # to synchronize access to serial port
             return ser, ser_lock, True
         except Exception as e:
             self.logger.error(f"Failed to open serial port: {e}")
             return None, None, False
 
-    def run(self, stop_event):
-        self.logger.info(f"Connecting to laptop at {LAPTOP_IP}:{LAPTOP_PORT}...")
-        try:
-            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            self.logger.info("Waiting for laptop to connect...")
-            s.connect((LAPTOP_IP, LAPTOP_PORT))
-            self.logger.info("Connected to laptop")
-        except OSError as e:
-            self.logger.error(f"Failed to connect to laptop: {e}")
-            return
-        
-        ser, ser_lock, serial_enabled = self.init_serial()
-        if not serial_enabled:
-            t1 = threading.Thread(target=self.laptop_to_print, args=(s, stop_event), daemon=False)
-            t2 = threading.Thread(target=self.fake_serial_to_laptop, args=(s, stop_event), daemon=False)
-        else:
-            t1 = threading.Thread(target=self.serial_to_laptop, args=(s, ser, ser_lock, stop_event), daemon=False)
-            t2 = threading.Thread(target=self.laptop_to_serial, args=(s, ser, ser_lock, stop_event), daemon=False)
-        
-        t1.start()
-        t2.start()
+    def connect_to_server(self):
+        self.logger.info(f"Connecting to laptop at {self.host}:{self.port}...")
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        s.settimeout(5.0)  # timeout for connect, avoid infinite hang
+        s.connect((self.host, self.port))
+        s.settimeout(1.0)  # to allow periodic checks for stop_event
+        self.logger.info("Connected to laptop")
+        return s
     
-        try:
-            t1.join()
-            t2.join()
-        except KeyboardInterrupt:
-            self.logger.info("Shutting down bridge (Ctrl+C).")
-            stop_event.set()
+    def run(self, stop_event):
+        delay = self.reconnect_delay
+        while not stop_event.is_set():
+            self.logger.info(f"Connecting to laptop at {self.host}:{self.port}...")
+            try:
+                s = self.connect_to_server()
+                delay = self.reconnect_delay
+            except OSError as e:
+                self.logger.warning(f"Connection failed: {e}, retrying in {delay:.1f}s")
+                time.sleep(delay)
+                delay = min(delay * 2, 60)
+                continue
+
+            ser, ser_lock, serial_enabled = self.init_serial()
+
+            if not serial_enabled:
+                print("Serial not available, running in fake mode (laptop vectors will be printed, and fake telemetry sent to laptop)")
+                t1 = threading.Thread(target=self.laptop_to_print, args=(s, stop_event), daemon=True)
+                t2 = threading.Thread(target=self.fake_serial_to_laptop, args=(s, stop_event), daemon=True)
+            else:
+                t1 = threading.Thread(target=self.serial_to_laptop, args=(s, ser, ser_lock, stop_event), daemon=True)
+                t2 = threading.Thread(target=self.laptop_to_serial, args=(s, ser, ser_lock, stop_event), daemon=True)
+            
+            t1.start()
+            t2.start()
+        
+            # ---- Wait for threads to exit (disconnect or error) ----
+            try:
+                while t1.is_alive() and t2.is_alive() and not stop_event.is_set():
+                    time.sleep(0.1)
+
+            except KeyboardInterrupt:
+                self.logger.info("Shutdown requested (Ctrl+C)")
+                stop_event.set()
+
             try:
                 s.shutdown(socket.SHUT_RDWR)  # unblock recv/send
             except OSError:
                 pass
-            s.close()
-            t1.join(timeout=2.0)
-            t2.join(timeout=2.0)
-        finally:
-            stop_event.set()
+            
             try:
                 s.close()
             except OSError:
                 pass
+
+            if serial_enabled:
+                try:
+                    ser.close()
+                except Exception:
+                    pass
+
+            # Allow threads to exit cleanly
+            t1.join(timeout=1.0)
+            t2.join(timeout=1.0)
+
+        self.logger.info("Bridge stopped.")
