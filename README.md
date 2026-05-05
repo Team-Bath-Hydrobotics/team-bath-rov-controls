@@ -16,8 +16,12 @@ Sub folders contain readme's on how to use the code within them.
 
 Run the bridge (locally or on the jetson), runs without camera streaming
 `python3 -m system_launcher --bridge`
+or
+`poetry run python -m system_launcher --bridge`
 Run the camera streamer (locally or on the jetson)
 `python3 -m system_launcher --camera`
+or
+`poetry run python -m system_launcher --camera`
 
 Run the laptop server on a competition laptop
 `poetry run python -m Communication.laptop_server`
@@ -31,3 +35,6 @@ ffplay -rtsp_transport udp \
 -framedrop \
 -sync ext \
 rtsp://138.38.246.166:8554/csi_0
+
+get mac address
+ipconfig getifaddr en0
