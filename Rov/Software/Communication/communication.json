@@ -1,0 +1,12 @@
+{
+  "network": {
+    "host": "172.26.231.179",
+    "port": 5005,
+    "client_reconnect_delay":5
+  },
+  "serial":{
+    "device": "/dev/ttyTHS0",
+    "baud_rate": 115200
+  },
+  "debug":false
+}

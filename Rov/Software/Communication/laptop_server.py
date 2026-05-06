@@ -21,9 +21,7 @@ Packet format (per message):
 import socket
 import struct
 import sys
-import os
 import pygame
-from dotenv import load_dotenv
 from pathlib import Path
 import time
 import json
@@ -37,8 +35,8 @@ with communication_path.open("r") as f:
 
 UPDATE_RATE_HZ = 0.5         # how often to send commands
 
-# Network packing: 6 float32 values
-VECTOR_STRUCT = struct.Struct("!6f")   # network byte order, 6 floats
+# Network packing: 8 float32 values
+VECTOR_STRUCT = struct.Struct("!8f")   # network byte order, 8 floats
 LENGTH_STRUCT = struct.Struct("!Q")    # uint64 length prefix
 
 EXPECTED_SENSOR_KEYS = read_expected_keys()  # set of expected keys in telemetry JSON packets
@@ -93,7 +91,8 @@ def validate_telemetry(line: str):
         data = json.loads(line)
         is_valid = validate_serial_packet(line, EXPECTED_SENSOR_KEYS)
         if is_valid:
-            print_telemetry(data)
+            #print_telemetry(data)
+            pass
     except json.JSONDecodeError:
         print(f"[RAW] {line}")
 
@@ -121,7 +120,7 @@ def send_control(
         if now < next_send:
             time.sleep(next_send - now)
         next_send += interval
-        vector = controller_processor.read_velocity_vector()
+        vector = controller_processor.read_full_command()
 
         if is_debug:
             _dbg_counter += 1
@@ -140,8 +139,10 @@ def run_server():
     # IMPORTANT: pygame init / event pump must stay on main thread on macOS
     controller_processor = ControllerProcessor()
     stop_event = threading.Event()
-    host = communication_config["host"]
-    port = communication_config["port"]
+
+    host = communication_config["network"]["host"]
+    port = communication_config["network"]["port"]
+    is_debug = communication_config["debug"]
 
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -161,7 +162,7 @@ def run_server():
             
             try:
                 # Run control loop on main thread
-                send_control(conn, controller_processor, stop_event, is_debug=False)
+                send_control(conn, controller_processor, stop_event, is_debug=is_debug)
             except KeyboardInterrupt:
                 print("Shutting down (Ctrl+C).")
                 stop_event.set()
