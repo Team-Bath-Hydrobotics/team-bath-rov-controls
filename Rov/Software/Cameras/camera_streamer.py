@@ -70,6 +70,7 @@ class CameraStreamer:
         pipeline = self.build_pipeline(src_type, device, width, height, framerate, fmt)
 
         factory = GstRtspServer.RTSPMediaFactory()
+        self.logger.info(f"[PIPELINE {name}] {pipeline}")
         factory.set_launch(pipeline)
         factory.set_shared(True)              # KEY: single pipeline instance
         factory.set_eos_shutdown(False)       # prevent restart loops
@@ -112,8 +113,7 @@ class CameraStreamer:
               queue !
               videoconvert !
               queue !
-              x264enc tune=zerolatency speed-preset=ultrafast key-int-max=30 bframes=0 bitrate=4000 !
-              h264parse config-interval=1 !
+              x264enc tune=zerolatency speed-preset=ultrafast key-int-max=15 bframes=0 bitrate=4000 !
               rtph264pay name=pay0 pt=96 config-interval=1 )
             """
 
@@ -121,23 +121,20 @@ class CameraStreamer:
 
             if fmt == "h264":
                 return f"""
-                ( v4l2src device={src_id} is-live=true do-timestamp=true !
-                  video/x-h264 !
-                  queue !
-                  h264parse !
-                  queue !
+                ( v4l2src device={src_id} io-mode=2 !
+                  video/x-h264,stream-format=byte-stream,alignment=au !
+                  h264parse config-interval=1 !
                   rtph264pay name=pay0 pt=96 config-interval=1 )
                 """
 
             elif fmt == "mjpeg":
                 return f"""
                 ( v4l2src device={src_id} is-live=true do-timestamp=true !
-                image/jpeg,width={width},height={height},framerate={fr} !
-                jpegdec !
-                videoconvert !
-                v4l2h264enc bitrate=2000000 control-rate=1 iframe-period=30 !
-                h264parse config-interval=1 !
-                rtph264pay name=pay0 pt=96 config-interval=1 )
+                  image/jpeg,width={width},height={height},framerate={fr} !
+                  jpegdec !
+                  videoconvert !
+                  x264enc tune=zerolatency speed-preset=ultrafast bitrate=2000 key-int-max=30 bframes=0 !
+                  rtph264pay name=pay0 pt=96 config-interval=1 )
                 """
 
             else:
