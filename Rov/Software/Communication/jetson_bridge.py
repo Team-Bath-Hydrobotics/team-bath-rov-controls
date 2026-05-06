@@ -14,6 +14,7 @@ VECTOR_STRUCT = struct.Struct("!8f")
 VEC_SIZE = VECTOR_STRUCT.size
 LENGTH_SIZE = LENGTH_STRUCT.size
 EXPECTED_SENSOR_KEYS = read_expected_keys()  # set of expected keys in telemetry JSON packets
+LED_PATH = "/sys/class/leds/ACT"
 
 class JetsonBridge:
     """
@@ -29,7 +30,46 @@ class JetsonBridge:
         self.serial_device = communication_config["serial"]["device"]
         self.baud_rate = communication_config["serial"]["baud_rate"]
         self.reconnect_delay = communication_config["network"].get("client_reconnect_delay", 5)
-
+        self.state = False
+        self.last_toggle = 0
+        self.last_cpu_check = 0
+        self.cpu_temp = -1
+    
+    def get_cpu_temp(self):
+        with open("/sys/class/thermal/thermal_zone0/temp", "r") as f:
+            return int(f.read().strip()) / 1000.0
+            
+    def set_led(self, on):
+        try:
+            with open(f"{LED_PATH}/brightness","w") as f:
+                f.write("1" if on else "0")
+        except Exception as e:
+            self.logger.debug(f"LED write failed: {e}")
+    
+    def init_led_control(self):
+        try:
+            with open("/sys/class/leds/ACT/trigger", "w") as f:
+                f.write("none")
+        except Exception as e:
+            self.logger.warning(f"LED control failed: {e}")
+            
+    def led_loop(self, stop_event):
+        while not stop_event.is_set():
+            self.state = not self.state
+            self.set_led(self.state)
+            time.sleep(5.0)
+    
+    def cpu_temp_loop(self, stop_event):
+        while not stop_event.is_set():
+            time.sleep(1.0)
+            now = time.time()
+            if now - self.last_cpu_check> 10.0:
+                self.cpu_temp = self.get_cpu_temp()
+                self.logger.info(f"CPU temp: {self.cpu_temp}")
+                self.last_cpu_check = now
+            
+            
+        
     def recv_exact(self, sock: socket.socket, n: int, stop_event: threading.Event) -> bytes:
         buf = b""
         while len(buf) < n and not stop_event.is_set():
@@ -134,7 +174,8 @@ class JetsonBridge:
                     "icm_ax_g": None, "icm_ay_g": None, "icm_az_g": None,
                     "icm_gx_dps": None, "icm_gy_dps": None, "icm_gz_dps": None,
                     "bno_qw": None, "bno_qx": None, "bno_qy": None, "bno_qz": None,
-                    "bno_ax_ms2": None, "bno_ay_ms2": None, "bno_az_ms2": None
+                    "bno_ax_ms2": None, "bno_ay_ms2": None, "bno_az_ms2": None,
+                    "cpu_temp": self.cpu_temp
                 }
                 if isinstance(raw, dict):
                     raw = json.dumps(raw)
@@ -165,6 +206,10 @@ class JetsonBridge:
         return s
     
     def run(self, stop_event):
+        self.init_led_control()
+        threading.Thread(target=self.led_loop, args=(stop_event,), daemon=True).start()
+        threading.Thread(target=self.cpu_temp_loop, args=(stop_event,), daemon=True).start()
+        
         delay = self.reconnect_delay
         while not stop_event.is_set():
             self.logger.info(f"Connecting to laptop at {self.host}:{self.port}...")
@@ -180,7 +225,7 @@ class JetsonBridge:
             ser, ser_lock, serial_enabled = self.init_serial()
 
             if not serial_enabled:
-                print("Serial not available, running in fake mode (laptop vectors will be printed, and fake telemetry sent to laptop)")
+                self.logger.info("Serial not available, running in fake mode (laptop vectors will be printed, and fake telemetry sent to laptop)")
                 t1 = threading.Thread(target=self.laptop_to_print, args=(s, stop_event), daemon=True)
                 t2 = threading.Thread(target=self.fake_serial_to_laptop, args=(s, stop_event), daemon=True)
             else:

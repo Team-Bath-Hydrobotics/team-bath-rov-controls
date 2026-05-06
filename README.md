@@ -44,9 +44,16 @@ Create the service file
 `sudo nano /etc/systemd/system/rov.service`
 Fill with content of .ini
 Enabled and start the file
+
+sudo systemctl daemon-reexec
 `sudo systemctl daemon-reload`
 `sudo systemctl enable rov.service`
 `sudo systemctl start rov.service`
 Check it is running
 `sudo systemctl status rov.service`
 `journalctl -u rov.service -f` live logs
+
+
+sudo systemctl start rov.service
+sudo systemctl stop rov.service
+
