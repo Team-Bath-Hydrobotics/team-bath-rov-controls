@@ -38,3 +38,15 @@ rtsp://138.38.246.166:8554/csi_0
 
 get mac address
 ipconfig getifaddr en0
+
+## Enabling execution on boot on the pi
+Create the service file
+`sudo nano /etc/systemd/system/rov.service`
+Fill with content of .ini
+Enabled and start the file
+`sudo systemctl daemon-reload`
+`sudo systemctl enable rov.service`
+`sudo systemctl start rov.service`
+Check it is running
+`sudo systemctl status rov.service`
+`journalctl -u rov.service -f` live logs
