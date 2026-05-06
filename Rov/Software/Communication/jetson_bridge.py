@@ -64,6 +64,7 @@ class JetsonBridge:
                 with ser_lock:
                     raw = ser.readline().decode('utf-8', errors='ignore').strip()
                     self.send_packet(sock, raw)
+                    self.logger.info(f"SERIAL RX from arduino: {raw}")
             except (BrokenPipeError, OSError):
                 break
 
@@ -72,6 +73,7 @@ class JetsonBridge:
             return
         if not validate_serial_packet(raw, EXPECTED_SENSOR_KEYS):
             return
+        self.logger.info(f"SERIAL RX from pi: {raw}")
         sock.sendall((raw + '\n').encode('utf-8'))
 
     def laptop_to_serial(self, sock: socket.socket, ser, ser_lock, stop_event: threading.Event):
