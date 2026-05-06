@@ -25,6 +25,7 @@ import pygame
 from pathlib import Path
 import time
 import json
+import traceback
 import threading
 from .controller_processor import ControllerProcessor
 from .utils import read_expected_keys, validate_serial_packet
@@ -33,7 +34,7 @@ communication_path = Path(__file__).resolve().parent / "communication.json"
 with communication_path.open("r") as f:
     communication_config = json.load(f)
 
-UPDATE_RATE_HZ = 0.5         # how often to send commands
+UPDATE_RATE_HZ = 50.0         # how often to send commands
 
 # Network packing: 8 float32 values
 VECTOR_STRUCT = struct.Struct("!8f")   # network byte order, 8 floats
@@ -58,12 +59,17 @@ def start_server(host: str, port: int) -> socket.socket:
     print(f"Controller server listening on {host}:{port}")
     return srv
 
-
-def send_vector(conn: socket.socket, vector: list[float]) -> None:
-    payload = VECTOR_STRUCT.pack(*vector)
-    header = LENGTH_STRUCT.pack(len(payload))
-    conn.sendall(header + payload)
-    print(f"Sent control vector: {vector}")
+def send_vector(conn, vector):
+    try:
+        payload = VECTOR_STRUCT.pack(*vector)
+        header = LENGTH_STRUCT.pack(len(payload))
+        conn.sendall(header + payload)
+    except BrokenPipeError:
+        print("SEND FAILED: BrokenPipe (client gone)")
+        raise
+    except Exception as e:
+        print(f"SEND FAILED: {repr(e)}")
+        raise
 
 def receive_telemetry(conn: socket.socket, stop_event: threading.Event):
     """Receive JSON sensor data from Jetson and print it"""
@@ -71,7 +77,9 @@ def receive_telemetry(conn: socket.socket, stop_event: threading.Event):
     while not stop_event.is_set():
         try:
             read_buffer(conn, buffer)
-        except OSError:
+        except Exception as exc:
+            print("RECEIVE ERROR:", repr(exc))
+            stop_event.set()
             break
 
 def read_buffer(conn:socket.socket, buffer: str):
@@ -130,8 +138,10 @@ def send_control(
 
         try:
             send_vector(conn, vector)
-        except (BrokenPipeError, ConnectionResetError):
-            print("Client disconnected.")
+        except (BrokenPipeError, ConnectionResetError) as exc:
+            print("=== CLIENT DISCONNECTED ===")
+            print(f"Exception: {repr(exc)}")
+            traceback.print_exc()
             stop_event.set()
             break
 
@@ -150,6 +160,10 @@ def run_server():
         s.listen(1)
         print(f"Server listening on {host}:{port}...")
         conn, addr = s.accept()
+        conn.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+        conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPIDLE, 10)
+        conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPINTVL, 3)
+        conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPCNT, 3)
         print(f"Client device connected from {addr}")
 
         with conn:
