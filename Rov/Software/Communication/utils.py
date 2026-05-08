@@ -12,11 +12,11 @@ def validate_serial_packet(raw, expected_sensor_keys):
     try:
         packet = json.loads(raw)
     except json.JSONDecodeError:
-        print(f"[SERIAL] Malformed JSON dropped: {raw!r}")
+        #print(f"[SERIAL] Malformed JSON dropped: {raw!r}")
         return False
 
     missing = expected_sensor_keys - packet.keys()
     if missing:
-        print(f"[SERIAL] Packet missing fields {missing}, dropped: {packet}")
+        #print(f"[SERIAL] Packet missing fields {missing}, dropped: {packet}")
         return False
     return True

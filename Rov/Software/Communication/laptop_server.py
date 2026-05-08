@@ -34,7 +34,7 @@ communication_path = Path(__file__).resolve().parent / "communication.json"
 with communication_path.open("r") as f:
     communication_config = json.load(f)
 
-UPDATE_RATE_HZ = 50.0         # how often to send commands
+UPDATE_RATE_HZ = 0.5         # how often to send commands
 
 # Network packing: 8 float32 values
 VECTOR_STRUCT = struct.Struct("!8f")   # network byte order, 8 floats
@@ -99,10 +99,12 @@ def validate_telemetry(line: str):
         data = json.loads(line)
         is_valid = validate_serial_packet(line, EXPECTED_SENSOR_KEYS)
         if is_valid:
-            #print_telemetry(data)
+            print_telemetry(data)
             pass
-    except json.JSONDecodeError:
-        print(f"[RAW] {line}")
+        else:
+            print(f"[INVALID] {data}")
+    except json.JSONDecodeError as exc:
+        print(f"[JSON DECODE ERROR] {repr(exc)}, line: {line[:100]}")
 
 def print_telemetry(data: dict):
     print_strings = []
@@ -145,6 +147,20 @@ def send_control(
             stop_event.set()
             break
 
+def enable_keepalive(sock: socket.socket):
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+
+    if sys.platform == "linux":
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPIDLE, 10)
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPINTVL, 3)
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPCNT, 3)
+
+    elif sys.platform == "darwin":
+        # macOS (limited control)
+        # only basic keepalive is reliably supported
+        TCP_KEEPALIVE = 0x10  # seconds idle before sending probes
+        sock.setsockopt(socket.IPPROTO_TCP, TCP_KEEPALIVE, 10)
+
 def run_server():
     # IMPORTANT: pygame init / event pump must stay on main thread on macOS
     controller_processor = ControllerProcessor()
@@ -153,41 +169,49 @@ def run_server():
     host = communication_config["network"]["host"]
     port = communication_config["network"]["port"]
     is_debug = communication_config["debug"]
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            s.bind((host, port))
+            s.listen(1)
+            print(f"Server listening on {host}:{port}...")
 
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        s.bind((host, port))
-        s.listen(1)
-        print(f"Server listening on {host}:{port}...")
-        conn, addr = s.accept()
-        conn.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
-        conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPIDLE, 10)
-        conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPINTVL, 3)
-        conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPCNT, 3)
-        print(f"Client device connected from {addr}")
+            while True:
+                stop_event = threading.Event()
 
-        with conn:
-            t_rx = threading.Thread(
-                target=receive_telemetry,
-                args=(conn, stop_event),
-                daemon=False,
-            )
-            t_rx.start()
-            
-            try:
-                # Run control loop on main thread
-                send_control(conn, controller_processor, stop_event, is_debug=is_debug)
-            except KeyboardInterrupt:
-                print("Shutting down (Ctrl+C).")
-                stop_event.set()
-            finally:
-                stop_event.set()
-                try:
-                    conn.shutdown(socket.SHUT_RDWR)
-                except OSError:
-                    pass
-                t_rx.join(timeout=2.0)
-                pygame.quit()
+                print("Waiting for client...")
+                conn, addr = s.accept()
+
+                print(f"Client connected from {addr}")
+
+                enable_keepalive(conn)
+
+                with conn:
+                    t_rx = threading.Thread(
+                        target=receive_telemetry,
+                        args=(conn, stop_event),
+                        daemon=False,
+                    )
+                    t_rx.start()
+                    
+                    try:
+                        # Run control loop on main thread
+                        send_control(conn, controller_processor, stop_event, is_debug=is_debug)
+                    except Exception as exc:
+                        print(f"Exception: {repr(exc)}")
+                        traceback.print_exc()
+                    finally:
+                        try:
+                            conn.shutdown(socket.SHUT_RDWR)
+                        except OSError:
+                            pass
+                        t_rx.join(timeout=2.0)
+
+    except KeyboardInterrupt:
+        print("Shutting down (Ctrl+C).")
+        stop_event.set()
+    finally:
+        pygame.quit()
 
 if __name__ == "__main__":
     run_server()

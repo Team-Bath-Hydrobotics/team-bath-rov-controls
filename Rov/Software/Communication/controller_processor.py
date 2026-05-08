@@ -17,7 +17,7 @@ AXIS = {
     "LX": 0,   # left stick horizontal  (strafe left/right)  -> X
     "LY": 1,   # left stick vertical    (forward/back)       -> Y
 
-    "RX": 2,   # right stick horizontal (yaw)                -> RZ
+    "RX": 2,   # right stick horizontal (roll)                -> RX
     "RY": 3,   # right stick vertical   (pitch)              -> RY
 
     # Up/down options:
@@ -32,20 +32,14 @@ TRIGGERS_COMBINED = False
 # If TRIGGERS_COMBINED=True, choose whether pushing "down" should be positive or negative.
 COMBINED_TRIGGER_INVERT = False
 
-# Roll options:
-# - If axis (e.g., d-pad as hat mapped to an axis): set ROLL_AXIS and set ROLL_MODE="axis"
-# - If buttons (recommended): set BUTTON_ROLL_LEFT/RIGHT and set ROLL_MODE="buttons"
-ROLL_MODE = "buttons"  # "buttons" or "axis"
-ROLL_AXIS = 5
-
-BUTTON_ROLL_LEFT = 9   # e.g. LB
-BUTTON_ROLL_RIGHT = 10  # e.g. RB
+BUTTON_YAW_LEFT = 9   # e.g. LB
+BUTTON_YAW_RIGHT = 10  # e.g. RB
 BUTTON_OPEN_GRIPPER = 11 # e.g. DPAD up
 BUTTON_CLOSE_GRIPPER = 12 # e.g. DPAD down
 BUTTON_CCW_WRIST = 13 # e.g. DPAD left
 BUTTON_CW_WRIST = 14 # e.g. DPAD right
 
-ROLL_BUTTON_VALUE = 1.0  # output when pressed
+YAW_BUTTON_VALUE = 1.0  # output when pressed
 
 # Inversions (set True if your axes feel backwards)
 INVERT = {
@@ -86,17 +80,12 @@ class ControllerProcessor:
         z = max(-1.0, min(1.0, z))
         return self.apply_deadzone(z, DEADZONE)
 
-    def read_roll(self) -> float:
-        """Returns roll command RX in [-1, 1]."""
-        if ROLL_MODE == "axis":
-            r = self.get_axis_safe(self.js, ROLL_AXIS)
-            r = self.apply_deadzone(r, DEADZONE)
-            return self.inv(r, INVERT["ROLL"])
-
-        left = self.get_button_safe(self.js, BUTTON_ROLL_LEFT)
-        right = self.get_button_safe(self.js, BUTTON_ROLL_RIGHT)
-        r = (right - left) * ROLL_BUTTON_VALUE
-        return self.inv(float(r), INVERT["ROLL"])
+    def read_yaw(self) -> float:
+        """Returns yaw command RZ in [-1, 1]."""
+        left = self.get_button_safe(self.js, BUTTON_YAW_LEFT)
+        right = self.get_button_safe(self.js, BUTTON_YAW_RIGHT)
+        y = (right - left) * YAW_BUTTON_VALUE
+        return self.inv(float(y), INVERT["YAW"])
 
     def read_velocity_vector(self) -> list[float]:
         """
@@ -113,12 +102,12 @@ class ControllerProcessor:
         z = self.inv(z, INVERT["Z"])
 
         # Angular:
-        yaw = self.apply_deadzone(self.get_axis_safe(self.js, AXIS["RX"]), DEADZONE)   # right stick X
+        roll = self.apply_deadzone(self.get_axis_safe(self.js, AXIS["RX"]), DEADZONE)   # right stick X
         pitch = self.apply_deadzone(self.get_axis_safe(self.js, AXIS["RY"]), DEADZONE) # right stick Y
-        roll = self.read_roll()
+        yaw = self.read_yaw()
 
         pitch = self.inv(pitch, INVERT["PITCH"])
-        yaw = self.inv(yaw, INVERT["YAW"])
+        roll = self.inv(roll, INVERT["ROLL"])
 
         # Vector order: [X, Y, Z, RX, RY, RZ] = [strafe, forward, up, roll, pitch, yaw]
         return [x, y, z, roll, pitch, yaw]

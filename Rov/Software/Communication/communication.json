@@ -1,11 +1,11 @@
 {
   "network": {
-    "host": "172.26.231.179",
+    "host": "192.168.0.75",
     "port": 5005,
     "client_reconnect_delay":5
   },
   "serial":{
-    "device": "/dev/ttyACM0",
+    "device": "/dev/tty.usbmodem1301",
     "baud_rate": 115200
   },
   "debug":false
