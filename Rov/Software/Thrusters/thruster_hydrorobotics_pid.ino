@@ -4,8 +4,8 @@
 const int ESC_PINS[6] = { A0, A1, A2, A3, A4, A5 };
 
 // Servo pins
-const int SERVO_OPEN_CLOSE_PIN = 18; 
-const int SERVO_ROTATION_PIN   = 19;
+const int SERVO_OPEN_CLOSE_PIN = D2; 
+const int SERVO_ROTATION_PIN   = D3;
 // PWM objects
 ESP32PWM escPWM[6];
 // Servo objects
