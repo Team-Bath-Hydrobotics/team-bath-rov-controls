@@ -155,9 +155,9 @@ class JetsonBridge:
         try:
             if not raw:
                 return
-            if not validate_serial_packet(raw, EXPECTED_SENSOR_KEYS):
-                return
-            sock.sendall((raw + '\n').encode('utf-8'))
+            #if not validate_serial_packet(raw, EXPECTED_SENSOR_KEYS):
+             #   return
+            sock.sendall((json.dumps(raw) + '\n').encode('utf-8'))
         except (BrokenPipeError, ConnectionResetError, OSError) as e:
             raise ConnectionError(f"socket failed: {e}")
 
@@ -176,6 +176,7 @@ class JetsonBridge:
                 vec = VECTOR_STRUCT.unpack(buf)
 
                 msg = ','.join(f"{v:.6f}" for v in vec) + '\n'
+                self.logger.info(f"{msg}")
                 ser.write(msg.encode('utf-8'))
 
             except serial.SerialException as e:
