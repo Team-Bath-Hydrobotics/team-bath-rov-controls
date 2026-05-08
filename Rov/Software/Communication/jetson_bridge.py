@@ -125,6 +125,10 @@ class JetsonBridge:
                     time.sleep(0.01)
                     continue
 
+                sock = self.ensure_socket()
+                if sock is None:
+                    time.sleep(1.0)
+                    continue
                 raw = ser.readline().decode('utf-8', errors='ignore').strip()
                 try:
                     obj = json.loads(raw)
@@ -132,10 +136,6 @@ class JetsonBridge:
                     self.logger.info(f"SERIAL RX: {raw}")
                 except json.JSONDecodeError:
                     self.logger.warning(f"Bad JSON dropped: {raw}")
-                    continue
-                sock = self.ensure_socket()
-                if sock is None:
-                    time.sleep(1.0)
                     continue
 
             except serial.SerialException as e:
@@ -161,7 +161,7 @@ class JetsonBridge:
                 return
             #if not validate_serial_packet(raw, EXPECTED_SENSOR_KEYS):
              #   return
-            sock.sendall((json.dumps(raw) + '\n').encode('utf-8'))
+            sock.sendall((raw + '\n').encode('utf-8'))
         except (BrokenPipeError, ConnectionResetError, OSError) as e:
             raise ConnectionError(f"socket failed: {e}")
 
