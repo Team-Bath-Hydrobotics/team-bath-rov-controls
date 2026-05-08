@@ -126,13 +126,17 @@ class JetsonBridge:
                     continue
 
                 raw = ser.readline().decode('utf-8', errors='ignore').strip()
+                try:
+                    obj = json.loads(raw)
+                    self.send_packet(sock, obj)
+                    self.logger.info(f"SERIAL RX: {raw}")
+                except json.JSONDecodeError:
+                    self.logger.warning(f"Bad JSON dropped: {raw}")
+                    continue
                 sock = self.ensure_socket()
                 if sock is None:
                     time.sleep(1.0)
                     continue
-                
-                self.send_packet(sock, raw)
-                self.logger.info(f"SERIAL RX: {raw}")
 
             except serial.SerialException as e:
                 self.logger.warning(f"Serial issue (recoverable): {e}")
