@@ -34,22 +34,22 @@ const int SERVO_NEUTRAL = 1500;
 double last_time = 0;  
 double dt = 0;
 unsigned long last_cmd_time = 0;
-const unsigned long CMD_TIMEOUT_MS = 500;
-const long BAUD_RATE = 115200;
+const unsigned long CMD_TIMEOUT_MS = 1000;
+const long BAUD_RATE = 460800;
 unsigned long last_ack = 0;
 
 // Structs
 struct thruster{
-  double actual;
-  double desired;
-  double output;
-  double integral;
-  double error;
+  float actual;
+  float desired;
+  float output;
+  float integral;
+  float error;
 };
 
 struct gripper{
-  double openDirection; // -1 for open, 1 for close
-  double rotation; // -1 for rotate left, 1 for rotate right
+  float openDirection; // -1 for open, 1 for close
+  float rotation; // -1 for rotate left, 1 for rotate right
 };
 
 struct ThrusterConfig {
@@ -85,7 +85,8 @@ thruster thrusters[6];
 gripper grippers[1];
 
 float control_vec[8]; // x, y, z, rx, ry, rz, gripper_open_close, gripper_rotation
-String serialBuffer = "";
+char serialBuffer[128];
+size_t serialPos = 0;
 
 float toScaled(float val) {
   if (val >  1.0f) val =  1.0f;
@@ -123,7 +124,7 @@ void setup() {
   for (int i = 0; i < 6; i++) {
     escPWM[i].writeScaled(SCALED_NEUTRAL);
   }
-  delay(2000); // wait for ESC arming tone
+  delay(3500); // wait for ESC arming tone
 
   servoOpenClose.attach(SERVO_OPEN_CLOSE_PIN, SERVO_MIN_US, SERVO_MAX_US);
   servoRotation.attach(SERVO_ROTATION_PIN, SERVO_MIN_US, SERVO_MAX_US);
@@ -143,7 +144,7 @@ void setup() {
 
 float applyDeadband(float v, float db = 0.05) {
     // simple deadband function to prevent small joystick noise from causing thruster output to jitter
-    if (abs(v) < db) return 0;
+    if (fabs(v) < db) return 0;
     return v;
 }
 
@@ -172,13 +173,11 @@ void sendAck(float *control_vec) {
     Serial.write((uint8_t)(crc & 0xFF));
 }
 
-void parseControlVector(String cmd) {
+bool parseControlVector(char *cmd) {
     float vec[8];
     int idx = 0;
 
-    char buf[128];
-    cmd.toCharArray(buf, sizeof(buf));
-    char *ptr = strtok(buf, ",");
+    char *ptr = strtok(cmd, ",");
 
     while (ptr != NULL && idx < 8) {
         vec[idx++] = atof(ptr);
@@ -186,17 +185,14 @@ void parseControlVector(String cmd) {
     }
 
     if (idx != 8) {
-        Serial.print("{\"ack\":\"err\",\"len\":");
-        Serial.print(idx);
-        Serial.print(",\"raw\":\"");
-        Serial.print(cmd);
-        Serial.println("\"}");
-        return;
+        return false;
     }
 
     for (int i = 0; i < 8; i++) {
-        control_vec[i] = constrain(vec[i], -1.0, 1.0);
+        control_vec[i] = constrain(vec[i], -1.0f, 1.0f);
     }
+
+    return true;
 }
 
 void readSerial() {
@@ -204,19 +200,26 @@ void readSerial() {
         char c = Serial.read();
 
         if (c == '\n') {
-            serialBuffer.trim();
 
-            if (serialBuffer.length() > 0) {
-                parseControlVector(serialBuffer);
-                last_cmd_time = millis(); // update last command time
+            serialBuffer[serialPos] = '\0';
+
+            if (serialPos > 0) {
+                bool ok = parseControlVector(serialBuffer);
+
+                if (ok) {
+                    last_cmd_time = millis();
+                }
             }
 
-            serialBuffer = "";
-        } else if (c != '\r') {  // ignore CR
-            serialBuffer += c;
+            serialPos = 0;
 
-            if (serialBuffer.length() > 100) {
-                serialBuffer = "";  // prevent runaway memory growth from serial bursts
+        } else if (c != '\r') {
+
+            if (serialPos < sizeof(serialBuffer) - 1) {
+                serialBuffer[serialPos++] = c;
+            } else {
+                // overflow -> reset parser
+                serialPos = 0;
             }
         }
     }
@@ -232,6 +235,10 @@ void loop() {
 
   // safety watchdog: if we haven't received a new command in a while, stop all thrusters
   if (millis() - last_cmd_time > CMD_TIMEOUT_MS) {
+    serialPos = 0;
+    while (Serial.available()){
+      Serial.read();
+    }
     for (int i = 0; i < 8; i++) control_vec[i] = 0;
     for (int i = 0; i < 6; i++) {
         thrusters[i].desired = 0;
@@ -248,7 +255,6 @@ void loop() {
     // arm servos at neutral
     servoOpenClose.writeMicroseconds(SERVO_NEUTRAL);
     servoRotation.writeMicroseconds(SERVO_NEUTRAL);
-    sendAck(control_vec);
     return;  // skip mixThrusters and ThrusterPID this iteration
   }
   
@@ -256,9 +262,9 @@ void loop() {
   // control logic
   mixThrusters();
 
-  for (int i = 0; i < 6; i++){
-    ThrusterPID(thrusters[i], 1.0, 0.1); // example Kp and Ki values
-  }
+  //for (int i = 0; i < 6; i++){
+  //  ThrusterPID(thrusters[i], 1.0, 0.1); // example Kp and Ki values
+  //}
 
   for (int i = 0; i < 1; i++){
     updateGripper(grippers[i]);
@@ -272,15 +278,17 @@ void loop() {
   for (int i = 0; i < 1; i++){
     sendToServo(grippers[i]);
   }
-  if (millis() - last_ack > 100) { // 10 Hz
-      sendAck(control_vec);
-      last_ack = millis();
+  if (millis() - last_ack > 200) { // 5 Hz
+      if (Serial.availableForWrite() > 80) { // packet is currently 71 bytes
+        sendAck(control_vec);
+        last_ack = millis();
+      }
   }
 }
 
 void sendToESC(int idx, thruster &t){
   // convert t.output to ESC signal range and send via PWM or serial
-  float scaled = toScaled((float)t.output);
+  float scaled = toScaled((float)t.desired);
   escPWM[idx].writeScaled(scaled);
 }
 
@@ -327,7 +335,7 @@ void mixThrusters(){
     float mz = c.x * c.dy - c.y * c.dx;
     float tau_i = (tx * mx + ty * my + tz * mz);
 
-    raw[i] = applyDeadband((wf * f) + (wt * tau_i));
+    raw[i] = (wf * f) + (wt * tau_i);
     if (fabs(raw[i]) > max_abs) max_abs = fabs(raw[i]);
   }
 
