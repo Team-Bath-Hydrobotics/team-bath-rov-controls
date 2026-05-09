@@ -122,43 +122,54 @@ class JetsonBridge:
         while not stop_event.is_set():
             try:
                 ser = self.ensure_serial()
+                if not ser:
+                    time.sleep(1)
+                    continue
+
                 sock = self.ensure_socket()
-                if not ser or not sock:
+                if not sock:
                     time.sleep(1)
                     continue
 
                 raw = ser.readline().decode('utf-8', errors='ignore').strip()
+
                 if not raw:
+                    # readline timed out — check if port is still alive
+                    if not self._check_serial_alive(ser):
+                        self.logger.warning("Serial device no longer responsive")
+                        self._close_serial()
                     continue
-                
+
+                if not (raw.startswith('{') and raw.endswith('}')):
+                    self.logger.debug(f"Serial framing mismatch: {raw[:80]}")
+                    continue
+
                 try:
                     obj = json.loads(raw)
-                except json.JSONDecodeError:
-                    self.logger.warning(f"Bad JSON from serial: {raw}")
+                except json.JSONDecodeError as e:
+                    self.logger.warning(f"Bad JSON ({e}): {raw[:120]}")
                     continue
 
                 self.send_packet(sock, obj)
-                self.logger.info(f"SERIAL RX: {raw}")
+                self.logger.debug(f"SERIAL RX: {raw}")
 
             except serial.SerialException as e:
                 self.logger.warning(f"Serial issue (recoverable): {e}")
                 self._close_serial()
-                time.sleep(0.5)
-                continue
+                time.sleep(1.0)
+
             except OSError as e:
                 self.logger.warning(f"Serial OS error (recoverable): {e}")
                 self._close_serial()
                 time.sleep(1.0)
-                continue
 
             except ConnectionError as e:
-                self.logger.warning(f"Socket lost (session ending): {e}")
+                self.logger.warning(f"Socket lost: {e}")
                 self._close_socket()
                 time.sleep(0.5)
-                continue
 
             except Exception as e:
-                self.logger.warning(f"Exception: {e}")
+                self.logger.warning(f"Unhandled exception in serial_to_laptop: {e}")
                 self.session_dead.set()
                 return
 
@@ -175,35 +186,48 @@ class JetsonBridge:
     def laptop_to_serial(self, stop_event):
         while not stop_event.is_set():
             try:
-                ser = self.ensure_serial()
                 sock = self.ensure_socket()
-                if not ser or not sock:
+                if not sock:
                     time.sleep(1)
                     continue
 
+                # Block waiting for next vector from laptop
                 header = self.recv_exact(sock, LENGTH_SIZE, stop_event)
                 payload_len = LENGTH_STRUCT.unpack(header)[0]
                 buf = self.recv_exact(sock, payload_len, stop_event)
                 vec = VECTOR_STRUCT.unpack(buf)
 
+                ser = self.ensure_serial()
+                if not ser:
+                    self.logger.debug("Serial unavailable, dropping vector")
+                    continue
+
                 msg = ','.join(f"{v:.3f}" for v in vec) + '\n'
-                self.logger.info(f"{msg}")
+                self.logger.info(msg.strip())
                 ser.write(msg.encode('utf-8'))
 
             except serial.SerialException as e:
                 self.logger.warning(f"Serial issue (recoverable): {e}")
                 self._close_serial()
-                time.sleep(0.5)
-                continue
+                time.sleep(1.0)
+
+            except OSError as e:
+                if hasattr(e, 'errno') and e.errno in (errno.EBADF, errno.EIO):
+                    self.logger.warning(f"Serial OS error (recoverable): {e}")
+                    self._close_serial()
+                    time.sleep(1.0)
+                else:
+                    self.logger.warning(f"Unhandled OS error: {e}")
+                    self.session_dead.set()
+                    return
 
             except ConnectionError as e:
-                self.logger.warning(f"Socket lost (session ending): {e}")
+                self.logger.warning(f"Socket lost: {e}")
                 self._close_socket()
                 time.sleep(0.5)
-                continue
 
             except Exception as e:
-                self.logger.warning(f"Exception: {e}")
+                self.logger.warning(f"Unhandled exception in laptop_to_serial: {e}")
                 self.session_dead.set()
                 return
 
