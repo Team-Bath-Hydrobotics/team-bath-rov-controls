@@ -35,7 +35,7 @@ double last_time = 0;
 double dt = 0;
 unsigned long last_cmd_time = 0;
 const unsigned long CMD_TIMEOUT_MS = 1000;
-const long BAUD_RATE = 460800;
+const long BAUD_RATE = 115200;
 unsigned long last_ack = 0;
 
 // Structs
@@ -124,7 +124,7 @@ void setup() {
   for (int i = 0; i < 6; i++) {
     escPWM[i].writeScaled(SCALED_NEUTRAL);
   }
-  delay(3500); // wait for ESC arming tone
+  delay(4000); // wait for ESC arming tone
 
   servoOpenClose.attach(SERVO_OPEN_CLOSE_PIN, SERVO_MIN_US, SERVO_MAX_US);
   servoRotation.attach(SERVO_ROTATION_PIN, SERVO_MIN_US, SERVO_MAX_US);
