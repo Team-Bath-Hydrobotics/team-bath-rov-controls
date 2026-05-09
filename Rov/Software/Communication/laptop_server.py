@@ -34,14 +34,15 @@ communication_path = Path(__file__).resolve().parent / "communication.json"
 with communication_path.open("r") as f:
     communication_config = json.load(f)
 
-UPDATE_RATE_HZ = 0.5         # how often to send commands
-
+UPDATE_RATE_HZ = 50.0         # how often to send commands
+TELEMETRY_PRINT_INTERVAL_S = 0.05
 # Network packing: 8 float32 values
 VECTOR_STRUCT = struct.Struct("!8f")   # network byte order, 8 floats
 LENGTH_STRUCT = struct.Struct("!Q")    # uint64 length prefix
 
 EXPECTED_SENSOR_KEYS = read_expected_keys()  # set of expected keys in telemetry JSON packets
 # ---------------------------------------------------------
+last_print = 0.0
 
 def start_server(host: str, port: int) -> socket.socket:
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -73,26 +74,35 @@ def send_vector(conn, vector):
 
 def receive_telemetry(conn: socket.socket, stop_event: threading.Event):
     """Receive JSON sensor data from Jetson and print it"""
+    global last_print
     buffer = ""
+    conn.settimeout(1.0)  # allow stop_event to be checked
+    
     while not stop_event.is_set():
         try:
-            read_buffer(conn, buffer)
+            chunk = conn.recv(4096).decode('utf-8', errors='ignore')  # larger recv
+            if not chunk:
+                print("RECEIVE: connection closed by peer")
+                stop_event.set()
+                break
+            buffer += chunk
+
+            while '\n' in buffer:
+                line, buffer = buffer.split('\n', 1)
+                line = line.strip()
+                if not line:
+                    continue
+                now = time.perf_counter()
+                #if now - last_print >= TELEMETRY_PRINT_INTERVAL_S:
+                validate_telemetry(line)
+                    #last_print = now
+
+        except socket.timeout:
+            continue  # check stop_event and loop
         except Exception as exc:
             print("RECEIVE ERROR:", repr(exc))
             stop_event.set()
             break
-
-def read_buffer(conn:socket.socket, buffer: str):
-    chunk = conn.recv(1024).decode('utf-8', errors='ignore')
-    if not chunk:
-        return
-    buffer += chunk
-    while '\n' in buffer:
-        line, buffer = buffer.split('\n', 1)
-        line = line.strip()
-        if not line:
-            return None
-        validate_telemetry(line)
 
 def validate_telemetry(line: str):
     try:
