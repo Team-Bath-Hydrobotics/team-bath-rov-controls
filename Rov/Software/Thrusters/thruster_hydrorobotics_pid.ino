@@ -223,9 +223,23 @@ void loop() {
   if (millis() - last_cmd_time > CMD_TIMEOUT_MS) {
     for (int i = 0; i < 8; i++) control_vec[i] = 0;
     for (int i = 0; i < 6; i++) {
-    thrusters[i].desired = 0;
-    thrusters[i].output = 0;
-   }
+        thrusters[i].desired = 0;
+        thrusters[i].output  = 0;  //  zero output so PID doesn't ramp down
+    }
+    // write neutral directly to ESCs — bypass PID entirely
+    for (int i = 0; i < 6; i++) {
+        escPWM[i].writeScaled(SCALED_NEUTRAL);
+    }
+    for (int i = 0; i < 1; i++) {
+      grippers[i].openDirection = 0;
+      grippers[i].rotation = 0;
+    }
+    // arm servos at neutral
+    servoOpenClose.writeMicroseconds(SERVO_NEUTRAL);
+    servoRotation.writeMicroseconds(SERVO_NEUTRAL);
+    sendAck(control_vec);
+    return;  // skip mixThrusters and ThrusterPID this iteration
+    }
   }
 
   // control logic

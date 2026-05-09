@@ -34,7 +34,7 @@ communication_path = Path(__file__).resolve().parent / "communication.json"
 with communication_path.open("r") as f:
     communication_config = json.load(f)
 
-UPDATE_RATE_HZ = 50.0         # how often to send commands
+UPDATE_RATE_HZ = 0.5        # how often to send commands this is not hz its the value to divide by
 TELEMETRY_PRINT_INTERVAL_S = 0.05
 # Network packing: 8 float32 values
 VECTOR_STRUCT = struct.Struct("!8f")   # network byte order, 8 floats
