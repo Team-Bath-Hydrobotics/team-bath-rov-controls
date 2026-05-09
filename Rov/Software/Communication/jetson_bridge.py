@@ -66,8 +66,11 @@ class JetsonBridge:
             raise
 
     def get_cpu_temp(self):
-        with open("/sys/class/thermal/thermal_zone0/temp", "r") as f:
-            return int(f.read().strip()) / 1000.0
+        try:
+            with open("/sys/class/thermal/thermal_zone0/temp", "r") as f:
+                return int(f.read().strip()) / 1000.0
+        except Exception:
+            return -1
 
     def set_led(self, on):
         try:
@@ -75,6 +78,7 @@ class JetsonBridge:
                 f.write("1" if on else "0")
         except Exception as e:
             self.logger.debug(f"LED write failed: {e}")
+            pass
 
     def init_led_control(self):
         try:
@@ -117,26 +121,23 @@ class JetsonBridge:
         while not stop_event.is_set():
             try:
                 ser = self.ensure_serial()
-                if ser is None:
-                    time.sleep(1.0)
-                    continue
-
-                if ser.in_waiting == 0:
-                    time.sleep(0.01)
-                    continue
-
                 sock = self.ensure_socket()
-                if sock is None:
-                    time.sleep(1.0)
+                if not ser or not sock:
+                    time.sleep(1)
                     continue
+
                 raw = ser.readline().decode('utf-8', errors='ignore').strip()
+                if not raw:
+                    continue
+                
                 try:
                     obj = json.loads(raw)
-                    self.send_packet(sock, obj)
-                    self.logger.info(f"SERIAL RX: {raw}")
                 except json.JSONDecodeError:
-                    self.logger.warning(f"Bad JSON dropped: {raw}")
+                    self.logger.warning(f"Bad JSON from serial: {raw}")
                     continue
+
+                self.send_packet(sock, obj)
+                self.logger.info(f"SERIAL RX: {raw}")
 
             except serial.SerialException as e:
                 self.logger.warning(f"Serial issue (recoverable): {e}")
@@ -155,14 +156,14 @@ class JetsonBridge:
                 self.session_dead.set()
                 return
 
-    def send_packet(self, sock: socket.socket, raw: str):
+    def send_packet(self, sock: socket.socket, obj:dict):
         try:
-            if not raw:
+            if not obj:
                 return
-            #if not validate_serial_packet(raw, EXPECTED_SENSOR_KEYS):
-             #   return
-            sock.sendall((raw + '\n').encode('utf-8'))
+            sock.sendall((json.dumps(obj) + '\n').encode('utf-8'))
         except (BrokenPipeError, ConnectionResetError, OSError) as e:
+            raise ConnectionError(f"socket failed: {e}")
+        except Exception as e:
             raise ConnectionError(f"socket failed: {e}")
 
     def laptop_to_serial(self, stop_event):
@@ -170,8 +171,8 @@ class JetsonBridge:
             try:
                 ser = self.ensure_serial()
                 sock = self.ensure_socket()
-                if ser is None or sock is None:
-                    time.sleep(1.0)
+                if not ser or not sock:
+                    time.sleep(1)
                     continue
 
                 header = self.recv_exact(sock, LENGTH_SIZE, stop_event)
@@ -238,7 +239,7 @@ class JetsonBridge:
                     "bno_ax_ms2": 0.0, "bno_ay_ms2": 0.0, "bno_az_ms2": 0.0,
                     "cpu_temp": self.cpu_temp,
                 }
-                self.send_packet(sock, json.dumps(raw))
+                self.send_packet(sock, raw)
                 time.sleep(1.0)
         except (BrokenPipeError, KeyboardInterrupt):
             if not stop_event.is_set():
@@ -291,36 +292,37 @@ class JetsonBridge:
                 self._serial = None
 
         # Outside the lock: attempt to open the port.
-        self._log_serial_state(False)
         try:
             ser = serial.Serial(self.serial_device, self.baud_rate, timeout=1)
             with self._serial_lock:
                 self._serial = ser
-            self._log_serial_state(True)
+                self._log_serial_state(True)
             return ser
         except Exception as e:
             self.logger.debug(f"Serial reconnect failed: {e}")
+            with self._serial_lock:
+                self._log_serial_state(False)
             return None
 
     def ensure_socket(self):
         with self._sock_lock:
-            if self._sock is not None:
-                if self._check_socket_alive(self._sock):
-                    return self._sock
-                # Server gone — close and fall through to reconnect.
-                try:
-                    self._sock.close()
-                except Exception:
-                    pass
-                self._sock = None
+            if self._sock and self._check_socket_alive(self._sock):
+                return self._sock
 
-        # Outside the lock: attempt to start the client.
-        self._log_socket_state(False)
+            try:
+                if self._sock:
+                    self._sock.close()
+            except Exception:
+                pass
+
+            self._sock = None
+
         try:
-            s = self.connect_to_server()
-            return s
-        except Exception as e:
-            self.logger.debug(f"Socket reconnect failed: {e}")
+            return self.connect_to_server()
+        except Exception:
+            with self._sock_lock:
+                self._log_socket_state(False)
+            self.logger.debug("Socket reconnect failed")
             return None
         
     def connect_to_server(self):
@@ -331,24 +333,19 @@ class JetsonBridge:
         self.logger.info("Connected to laptop")
         with self._sock_lock:
                 self._sock = s
-        self._log_socket_state(True)
+                self._log_socket_state(True)
         return s
 
-    def shutdown(self, sock, ser):
+    def shutdown(self):
         self.session_dead.clear()
         try:
-            sock.shutdown(socket.SHUT_RDWR)
-        except OSError:
-            pass
-        try:
-            sock.close()
+            self._close_socket()
         except OSError as e:
             self.logger.warning(f"Error closing socket: {e}")
-        if ser is not None:
-            try:
-                ser.close()
-            except Exception as e:
-                self.logger.warning(f"Error closing serial port: {e}")
+        try:
+            self._close_serial()
+        except OSError as e:
+            self.logger.warning(f"Error closing serial: {e}")
 
     def event_loop(self, t1, t2, stop_event):
         try:
@@ -368,7 +365,8 @@ class JetsonBridge:
             if extra:
                 msg += f" ({extra})"
             self.logger.warning(msg)
-        self.last_serial_state = alive
+        with self._serial_lock:
+            self.last_serial_state = alive
     
     def _log_socket_state(self, alive, extra=None):
         if self.last_socket_state is alive:
@@ -397,8 +395,6 @@ class JetsonBridge:
             self.logger.info("Serial mode: FAKE (no hardware, simulation only)")
 
         while not stop_event.is_set():
-            self.logger.info(f"Connecting to laptop at {self.host}:{self.port}...")
-
             try:
                 self.logger.info(f"Connecting to laptop at {self.host}:{self.port}...")
                 s = self.connect_to_server()
