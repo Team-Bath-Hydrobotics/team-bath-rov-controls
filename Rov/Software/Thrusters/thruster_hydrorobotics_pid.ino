@@ -130,22 +130,31 @@ float applyDeadband(float v, float db = 0.05) {
 
 void sendAck(float *control_vec) {
   Serial.print("{\"ack\":\"velocity ok\",\"control\":[");
-  
-  // vec[0]=X, vec[1]=Y, vec[2]=Z, vec[3]=RX, vec[4]=RY, vec[5]=RZ, vec[6]=Open/Close, vec[7]=Wrist rotation
   for (int i = 0; i < 8; i++) {
-    Serial.print(control_vec[i]);
+    Serial.print(control_vec[i], 2);
     if (i < 7) Serial.print(",");
   }
 
-  // thruster allocation (post-mix desired values)
   Serial.print("],\"thrusters\":[");
   for (int i = 0; i < 6; i++) {
     Serial.print("{\"i\":");
     Serial.print(i);
     Serial.print(",\"u\":");
-    Serial.print(thrusters[i].desired);
+    Serial.print(thrusters[i].desired, 3);
     Serial.print("}");
-    if (i < 5) Serial.print(",");
+    if (i < 5) Serial.print(",");   // only comma between items
+  }
+
+  Serial.print("],\"grippers\":[");
+  for (int i = 0; i < 1; i++) {
+    Serial.print("{\"i\":");
+    Serial.print(i);
+    Serial.print(",\"oc\":");
+    Serial.print(grippers[i].openDirection, 3);
+    Serial.print(",\"rot\":");
+    Serial.print(grippers[i].rotation, 3);
+    Serial.print("}");
+    if (i < 0) Serial.print(",");   // guard for future expansion
   }
 
   Serial.print("]}");
