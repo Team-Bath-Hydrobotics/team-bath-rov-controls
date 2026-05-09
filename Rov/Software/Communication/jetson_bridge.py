@@ -180,7 +180,7 @@ class JetsonBridge:
                 buf = self.recv_exact(sock, payload_len, stop_event)
                 vec = VECTOR_STRUCT.unpack(buf)
 
-                msg = ','.join(f"{v:.6f}" for v in vec) + '\n'
+                msg = ','.join(f"{v:.3f}" for v in vec) + '\n'
                 self.logger.info(f"{msg}")
                 ser.write(msg.encode('utf-8'))
 
@@ -402,7 +402,7 @@ class JetsonBridge:
             except OSError as e:
                 self.logger.warning(f"Connection failed: {e}, retrying in {delay:.1f}s")
                 time.sleep(delay)
-                delay = min(delay * 2, 60)
+                delay = min(delay * 2, 20.0)
                 continue
 
             ser = None
