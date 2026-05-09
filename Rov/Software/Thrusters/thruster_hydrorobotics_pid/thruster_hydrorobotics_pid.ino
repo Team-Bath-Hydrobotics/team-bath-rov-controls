@@ -1,7 +1,13 @@
 #include <Wire.h>
 #include <ESP32Servo.h>
+#include <stdint.h>
 // Pin assignments
 const int ESC_PINS[6] = { A0, A1, A2, A3, A4, A5 };
+
+// Protocol constants
+const uint8_t FRAME_MAGIC_0 = 0xAB;
+const uint8_t FRAME_MAGIC_1 = 0xCD;
+const uint8_t TYPE_ACK      = 0x01;
 
 // Servo pins
 const int SERVO_OPEN_CLOSE_PIN = D2; 
@@ -30,6 +36,7 @@ double dt = 0;
 unsigned long last_cmd_time = 0;
 const unsigned long CMD_TIMEOUT_MS = 500;
 const long BAUD_RATE = 115200;
+unsigned long last_ack = 0;
 
 // Structs
 struct thruster{
@@ -48,16 +55,30 @@ struct gripper{
 struct ThrusterConfig {
   float x, y, z;     // position (meters from COM)
   float dx, dy, dz;  // direction (unit vector)
-  float scale;       // T100 vs T200
 };
 
+float max_thrust[6] = {
+  1.0, 1.0, 1.0, 1.0,  // T200
+  0.4, 0.4             // T100
+};
+
+// x is horizontal, y is forward/back
+// +x = right
+// +y = forward
+// +z = up
 ThrusterConfig config[6] = {
-  { +0.2, +0.15, 0,  1,  0, 0, 1.0 },
-  { +0.2, -0.15, 0,  1,  0, 0, 1.0 },
-  { -0.2, +0.15, 0,  1,  0, 0, 1.0 },
-  { -0.2, -0.15, 0,  1,  0, 0, 1.0 },
-  { 0, +0.15, 0.1,  0, 0, 1, 0.4 },
-  { 0, -0.15, 0.1,  0, 0, 1, 0.4 }
+  // FRONT LEFT
+  { -0.235,  0.1, 0.035,  -0.7071,  0.7071, 0 },
+  // FRONT RIGHT
+  {  0.235,  0.1, 0.035,  0.7071, 0.7071, 0},
+  // REAR LEFT
+  { -0.235, -0.1, 0.035,   -0.7071, -0.7071, 0},
+  // REAR RIGHT
+  {  0.235, -0.1, 0.035,   0.7071,  -0.7071, 0},
+  // T100 LEFT
+  {  0.14,  0.15, 0,   0, 1, 0},
+  // T100 RIGHT
+  { -0.14,  0.15, 0,   0, 1, 0}
 };
 
 thruster thrusters[6];
@@ -74,6 +95,18 @@ float toScaled(float val) {
     return SCALED_NEUTRAL + val * (SCALED_MAX - SCALED_NEUTRAL);
   else
       return SCALED_NEUTRAL + val * (SCALED_NEUTRAL - SCALED_MIN);
+}
+
+// CRC16-CCITT
+uint16_t crc16(const uint8_t *data, uint16_t len) {
+    uint16_t crc = 0xFFFF;
+    for (uint16_t i = 0; i < len; i++) {
+        crc ^= (uint16_t)data[i] << 8;
+        for (uint8_t j = 0; j < 8; j++) {
+            crc = (crc & 0x8000) ? (crc << 1) ^ 0x1021 : (crc << 1);
+        }
+    }
+    return crc;
 }
 
 void setup() {
@@ -108,38 +141,61 @@ void setup() {
   grippers[0] = {0, 0};
 }
 
+float applyDeadband(float v, float db = 0.05) {
+    // simple deadband function to prevent small joystick noise from causing thruster output to jitter
+    if (abs(v) < db) return 0;
+    return v;
+}
+
+// ACK payload: 8 control + 6 thruster + 2 gripper = 16 floats = 64 bytes
+void sendAck(float *control_vec) {
+    const uint8_t NUM_FLOATS = 16;
+    uint16_t payload_len = NUM_FLOATS * sizeof(float);
+
+    float payload_floats[NUM_FLOATS];
+    for (int i = 0; i < 8; i++)  payload_floats[i]     = control_vec[i];
+    for (int i = 0; i < 6; i++)  payload_floats[8 + i] = (float)thrusters[i].desired;
+    payload_floats[14] = (float)grippers[0].openDirection;
+    payload_floats[15] = (float)grippers[0].rotation;
+
+    uint8_t *payload = (uint8_t *)payload_floats;
+    uint16_t crc = crc16(payload, payload_len);
+
+    // Write frame
+    Serial.write(FRAME_MAGIC_0);
+    Serial.write(FRAME_MAGIC_1);
+    Serial.write(TYPE_ACK);
+    Serial.write((uint8_t)(payload_len >> 8));
+    Serial.write((uint8_t)(payload_len & 0xFF));
+    Serial.write(payload, payload_len);
+    Serial.write((uint8_t)(crc >> 8));
+    Serial.write((uint8_t)(crc & 0xFF));
+}
+
 void parseControlVector(String cmd) {
-    // Expects: "X,Y,Z,RX,RY,RZ,Open close, Wrist rotation\n"
     float vec[8];
     int idx = 0;
-    int start = 0;
 
-    for (int i = 0; i <= cmd.length() && idx < 8; i++) {
-        if (i == cmd.length() || cmd[i] == ',') {
-            vec[idx++] = cmd.substring(start, i).toFloat();
-            start = i + 1;
-        }
+    char buf[128];
+    cmd.toCharArray(buf, sizeof(buf));
+    char *ptr = strtok(buf, ",");
+
+    while (ptr != NULL && idx < 8) {
+        vec[idx++] = atof(ptr);
+        ptr = strtok(NULL, ",");
     }
 
-    if (idx == 8) {
-        for (int i = 0; i < 8; i++) {
-            control_vec[i] = vec[i];
-        }
-
-        // clamp control values to [-1, 1]
-        for (int i = 0; i < 8; i++) {
-            if (control_vec[i] > 1) control_vec[i] = 1;
-            if (control_vec[i] < -1) control_vec[i] = -1;
-        }
-        // vec[0]=X, vec[1]=Y, vec[2]=Z, vec[3]=RX, vec[4]=RY, vec[5]=RZ, vec[6]=Open/Close, vec[7]=Wrist rotation
-        Serial.print("{\"ack\":\"velocity ok\",\"x\":");
-        Serial.print(control_vec[0]);
-        Serial.println("}");
+    if (idx != 8) {
+        Serial.print("{\"ack\":\"err\",\"len\":");
+        Serial.print(idx);
+        Serial.print(",\"raw\":\"");
+        Serial.print(cmd);
+        Serial.println("\"}");
+        return;
     }
-    else {
-      Serial.print("{\"ack\":\"err\",\"len\":");
-      Serial.print(idx);
-      Serial.println("}");
+
+    for (int i = 0; i < 8; i++) {
+        control_vec[i] = constrain(vec[i], -1.0, 1.0);
     }
 }
 
@@ -177,7 +233,25 @@ void loop() {
   // safety watchdog: if we haven't received a new command in a while, stop all thrusters
   if (millis() - last_cmd_time > CMD_TIMEOUT_MS) {
     for (int i = 0; i < 8; i++) control_vec[i] = 0;
+    for (int i = 0; i < 6; i++) {
+        thrusters[i].desired = 0;
+        thrusters[i].output  = 0;  //  zero output so PID doesn't ramp down
+    }
+    // write neutral directly to ESCs — bypass PID entirely
+    for (int i = 0; i < 6; i++) {
+        escPWM[i].writeScaled(SCALED_NEUTRAL);
+    }
+    for (int i = 0; i < 1; i++) {
+      grippers[i].openDirection = 0;
+      grippers[i].rotation = 0;
+    }
+    // arm servos at neutral
+    servoOpenClose.writeMicroseconds(SERVO_NEUTRAL);
+    servoRotation.writeMicroseconds(SERVO_NEUTRAL);
+    sendAck(control_vec);
+    return;  // skip mixThrusters and ThrusterPID this iteration
   }
+  
 
   // control logic
   mixThrusters();
@@ -197,6 +271,10 @@ void loop() {
 
   for (int i = 0; i < 1; i++){
     sendToServo(grippers[i]);
+  }
+  if (millis() - last_ack > 100) { // 10 Hz
+      sendAck(control_vec);
+      last_ack = millis();
   }
 }
 
@@ -241,13 +319,13 @@ void mixThrusters(){
     const auto &c = config[i];
 
     // force projection
-    float f = (fx * c.dx + fy * c.dy + fz * c.dz) * c.scale;
+    float f = (fx * c.dx + fy * c.dy + fz * c.dz);
 
     // torque from moment arm
     float mx = c.y * c.dz - c.z * c.dy;
     float my = c.z * c.dx - c.x * c.dz;
     float mz = c.x * c.dy - c.y * c.dx;
-    float tau_i = tx * mx + ty * my + tz * mz;
+    float tau_i = (tx * mx + ty * my + tz * mz);
 
     raw[i] = applyDeadband((wf * f) + (wt * tau_i));
     if (fabs(raw[i]) > max_abs) max_abs = fabs(raw[i]);
@@ -258,9 +336,9 @@ void mixThrusters(){
 
   for (int i = 0; i < 6; i++){
     float u = raw[i] / norm;
+    // enforce physical actuator limit
+    u = constrain(u, -max_thrust[i], max_thrust[i]); 
     thrusters[i].desired = u;
-    if (thrusters[i].desired > 1)  thrusters[i].desired = 1;
-    if (thrusters[i].desired < -1) thrusters[i].desired = -1;
   }
 }
 
@@ -280,10 +358,4 @@ void sendToServo(gripper &g) {
 
   servoOpenClose.writeMicroseconds(openUS);
   servoRotation.writeMicroseconds(rotationUS);
-}
-
-float applyDeadband(float v, float db = 0.05) {
-    // simple deadband function to prevent small joystick noise from causing thruster output to jitter
-    if (abs(v) < db) return 0;
-    return v;
 }
