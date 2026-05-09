@@ -42,6 +42,7 @@ class JetsonBridge:
         self.last_serial_state = None
         self.last_socket_state = None
         self.session_dead = threading.Event()
+        self._last_serial_attempt = 0.0
 
     def _check_serial_alive(self, ser):
         """Returns True if serial appears usable."""
@@ -143,6 +144,11 @@ class JetsonBridge:
                 self.logger.warning(f"Serial issue (recoverable): {e}")
                 self._close_serial()
                 time.sleep(0.5)
+                continue
+            except OSError as e:
+                self.logger.warning(f"Serial OS error (recoverable): {e}")
+                self._close_serial()
+                time.sleep(1.0)
                 continue
 
             except ConnectionError as e:
@@ -292,8 +298,15 @@ class JetsonBridge:
                 self._serial = None
 
         # Outside the lock: attempt to open the port.
+        now = time.monotonic()
+        if now - self._last_serial_attempt < 2.0:
+            return None
+        self._last_serial_attempt = now
+        
         try:
             ser = serial.Serial(self.serial_device, self.baud_rate, timeout=1)
+            time.sleep(0.1) # let port settle after enumeration
+            ser.reset_input_buffer()
             with self._serial_lock:
                 self._serial = ser
                 self._log_serial_state(True)
