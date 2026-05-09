@@ -42,17 +42,33 @@ class JetsonBridge:
         self.last_serial_state = None
         self.last_socket_state = None
         self.session_dead = threading.Event()
-        self._last_serial_attempt = 0.0
 
     def _check_serial_alive(self, ser):
-        """Returns True if serial appears usable."""
         try:
             if ser is None:
                 return False
-            _ = ser.in_waiting
+
+            if not ser.is_open:
+                return False
+
+            # Force actual ioctl against kernel driver
+            ser.in_waiting
+
             return True
+
         except (OSError, serial.SerialException):
             return False
+            
+    def _invalidate_serial(self):
+        with self._serial_lock:
+            old = self._serial
+            self._serial = None
+
+        if old:
+            try:
+                old.close()
+            except Exception:
+                pass
         
     def _check_socket_alive(self, sock):
         """Returns True if socket appears usable."""
@@ -78,7 +94,7 @@ class JetsonBridge:
             with open(f"{LED_PATH}/brightness", "w") as f:
                 f.write("1" if on else "0")
         except Exception as e:
-            self.logger.debug(f"LED write failed: {e}")
+            self.logger.warning(f"LED write failed: {e}")
             pass
 
     def init_led_control(self):
@@ -137,7 +153,7 @@ class JetsonBridge:
                     # readline timed out — check if port is still alive
                     if not self._check_serial_alive(ser):
                         self.logger.warning("Serial device no longer responsive")
-                        self._close_serial()
+                        self._invalidate_serial()
                     continue
 
                 if not (raw.startswith('{') and raw.endswith('}')):
@@ -151,16 +167,16 @@ class JetsonBridge:
                     continue
 
                 self.send_packet(sock, obj)
-                self.logger.debug(f"SERIAL RX: {raw}")
+                self.logger.info(f"SERIAL RX: {raw}")
 
             except serial.SerialException as e:
                 self.logger.warning(f"Serial issue (recoverable): {e}")
-                self._close_serial()
+                self._invalidate_serial()
                 time.sleep(1.0)
 
             except OSError as e:
                 self.logger.warning(f"Serial OS error (recoverable): {e}")
-                self._close_serial()
+                self._invalidate_serial()
                 time.sleep(1.0)
 
             except ConnectionError as e:
@@ -205,16 +221,17 @@ class JetsonBridge:
                 msg = ','.join(f"{v:.3f}" for v in vec) + '\n'
                 self.logger.info(msg.strip())
                 ser.write(msg.encode('utf-8'))
+                ser.flush()
 
             except serial.SerialException as e:
                 self.logger.warning(f"Serial issue (recoverable): {e}")
-                self._close_serial()
+                self._invalidate_serial()
                 time.sleep(1.0)
 
             except OSError as e:
                 if hasattr(e, 'errno') and e.errno in (errno.EBADF, errno.EIO):
                     self.logger.warning(f"Serial OS error (recoverable): {e}")
-                    self._close_serial()
+                    self._invalidate_serial()
                     time.sleep(1.0)
                 else:
                     self.logger.warning(f"Unhandled OS error: {e}")
@@ -322,23 +339,19 @@ class JetsonBridge:
                 self._serial = None
 
         # Outside the lock: attempt to open the port.
-        now = time.monotonic()
-        if now - self._last_serial_attempt < 2.0:
-            return None
-        self._last_serial_attempt = now
-        
+        self.logger.warning(f"Attempting reconnect to {self.serial_device}")
         try:
             ser = serial.Serial(self.serial_device, self.baud_rate, timeout=1)
             time.sleep(0.1) # let port settle after enumeration
             ser.reset_input_buffer()
+            ser.reset_output_buffer()
             with self._serial_lock:
                 self._serial = ser
-                self._log_serial_state(True)
+            self._log_serial_state(True)
             return ser
         except Exception as e:
-            self.logger.debug(f"Serial reconnect failed: {e}")
-            with self._serial_lock:
-                self._log_serial_state(False)
+            self.logger.warning(f"Serial reconnect failed: {e}")
+            self._log_serial_state(False)
             return None
 
     def ensure_socket(self):
@@ -359,7 +372,7 @@ class JetsonBridge:
         except Exception:
             with self._sock_lock:
                 self._log_socket_state(False)
-            self.logger.debug("Socket reconnect failed")
+            self.logger.warning("Socket reconnect failed")
             return None
         
     def connect_to_server(self):
@@ -380,7 +393,7 @@ class JetsonBridge:
         except OSError as e:
             self.logger.warning(f"Error closing socket: {e}")
         try:
-            self._close_serial()
+            self._invalidate_serial()
         except OSError as e:
             self.logger.warning(f"Error closing serial: {e}")
 
@@ -463,7 +476,7 @@ class JetsonBridge:
 
             self.event_loop(t1, t2, stop_event)
 
-            self.shutdown(s, ser)
+            self.shutdown()
             t1.join(timeout=1.0)
             t2.join(timeout=1.0)
 
