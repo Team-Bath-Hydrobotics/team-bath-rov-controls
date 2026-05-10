@@ -68,10 +68,21 @@ class JetsonBridge:
         self.last_serial_state = None
         self.last_socket_state = None
         self.session_dead = threading.Event()
-        self.last_serial_rx = time.time()
-        self.serial_error_count = 0
-        self.serial_read_blocked = 0
-
+        self.serial_rx_bytes = 0
+        self.serial_last_rx_time = time.time()
+        self.serial_frame_count = 0
+        self.serial_crc_failures = 0
+        self.serial_resync_count = 0
+        self.serial_empty_reads = 0
+        self.serial_last_magic_offset = -1
+        
+    def _serial_diag(self, msg):
+        self.logger.warning(f"[SERIAL-DIAG] {msg} "
+                            f"bytes={self.serial_rx_bytes} "
+                            f"frames={self.serial_frame_count} "
+                            f"crc_fail={self.serial_crc_failures} "
+                            f"resync={self.serial_resync_count}")
+                        
     def _check_serial_alive(self, ser):
         try:
             if ser is None:
@@ -165,6 +176,7 @@ class JetsonBridge:
 
     def serial_to_laptop(self, stop_event):
         rx_buf = bytearray()
+        last_log_time = time.time()
 
         while not stop_event.is_set():
             try:
@@ -178,72 +190,91 @@ class JetsonBridge:
                     time.sleep(1)
                     continue
 
-                # Read available bytes into buffer
-                waiting = ser.in_waiting
-                if waiting:
-                    rx_buf.extend(ser.read(waiting))
+                chunk = ser.read(ser.in_waiting or 1)
+                if chunk:
+                    rx_buf.extend(chunk)
+                    self.serial_rx_bytes += len(chunk)
+                    self.serial_last_rx_time = time.time()
                 else:
+                    self.serial_empty_reads += 1
                     time.sleep(0.001)
+
+                    # periodic visibility
+                    if self.serial_empty_reads % 500 == 0:
+                        self._serial_diag("empty_reads spike")
                     continue
 
-                # Try to parse a frame from the buffer
+                # ---- FRAME PARSING ----
                 while True:
-                    # Find magic bytes
                     idx = rx_buf.find(MAGIC)
+
                     if idx == -1:
-                        # No magic — discard everything except last byte
-                        # (last byte could be first half of a magic pair)
+                        if len(rx_buf) > 2:
+                            self.serial_resync_count += 1
+                            self._serial_diag("no MAGIC, discarding tail")
                         rx_buf = rx_buf[-1:]
                         break
 
                     if idx > 0:
-                        self.logger.debug(f"Discarding {idx} bytes before magic")
+                        self.serial_resync_count += 1
+                        self.serial_last_magic_offset = idx
+                        self._serial_diag(f"desync detected, skipped {idx} bytes")
                         rx_buf = rx_buf[idx:]
 
-                    # Need at least header
                     if len(rx_buf) < HEADER_SIZE:
                         break
 
                     pkt_type = rx_buf[2]
                     payload_len = (rx_buf[3] << 8) | rx_buf[4]
 
-                    # Sanity check length
                     if payload_len > 512:
-                        self.logger.warning(f"Implausible payload length {payload_len}, resyncing")
-                        rx_buf = rx_buf[2:]  # skip past this magic pair
+                        self.serial_crc_failures += 1
+                        self._serial_diag(f"invalid length={payload_len}")
+                        rx_buf = rx_buf[2:]
                         continue
 
                     total_frame = HEADER_SIZE + payload_len + CRC_SIZE
+
                     if len(rx_buf) < total_frame:
-                        break  # wait for more bytes
+                        break
 
                     payload = bytes(rx_buf[HEADER_SIZE:HEADER_SIZE + payload_len])
-                    crc_received = (rx_buf[HEADER_SIZE + payload_len] << 8) | rx_buf[HEADER_SIZE + payload_len + 1]
+
+                    crc_received = (rx_buf[HEADER_SIZE + payload_len] << 8) | \
+                                   rx_buf[HEADER_SIZE + payload_len + 1]
+
                     crc_computed = crc16(payload)
 
                     if crc_received != crc_computed:
-                        self.logger.warning(f"CRC mismatch: got {crc_received:#06x}, expected {crc_computed:#06x}")
-                        rx_buf = rx_buf[2:]  # skip magic, try to resync
+                        self.serial_crc_failures += 1
+                        self._serial_diag(f"CRC FAIL recv={crc_received:#06x} calc={crc_computed:#06x}")
+                        rx_buf = rx_buf[2:]
                         continue
 
-                    # Valid frame
+                    # ---- VALID FRAME ----
+                    self.serial_frame_count += 1
                     rx_buf = rx_buf[total_frame:]
 
                     if pkt_type == TYPE_ACK and payload_len == ACK_PAYLOAD_SIZE:
                         obj = parse_ack(payload)
                         self.send_packet(sock, obj)
-                        self.logger.debug(f"ACK rx: {obj}")
+                        self.logger.info(f"{obj}")
                     else:
-                        self.logger.warning(f"Unknown packet type {pkt_type:#04x}, len {payload_len}")
+                        self._serial_diag(f"unknown pkt type={pkt_type:#04x} len={payload_len}")
+
+                # ---- STALL DETECTION ----
+                if time.time() - self.serial_last_rx_time > 2.0:
+                    self._serial_diag("STALL (>2s no RX)")
+                    self.serial_last_rx_time = time.time()
 
             except serial.SerialException as e:
-                self.logger.warning(f"Serial issue (recoverable): {e}")
+                self._serial_diag(f"Serial exception: {e}")
                 self._close_serial()
                 rx_buf.clear()
                 time.sleep(1.0)
 
             except OSError as e:
-                self.logger.warning(f"Serial OS error (recoverable): {e}")
+                self._serial_diag(f"OS error: {e}")
                 self._close_serial()
                 rx_buf.clear()
                 time.sleep(1.0)
@@ -254,7 +285,7 @@ class JetsonBridge:
                 time.sleep(0.5)
 
             except Exception as e:
-                self.logger.warning(f"Unhandled exception in serial_to_laptop: {e}")
+                self.logger.error(f"FATAL serial_to_laptop crash: {e}", exc_info=True)
                 self.session_dead.set()
                 return
 
@@ -290,7 +321,6 @@ class JetsonBridge:
                 msg = ','.join(f"{v:.3f}" for v in vec) + '\n'
                 self.logger.info(msg.strip())
                 ser.write(msg.encode('utf-8'))
-                ser.flush()
 
             except serial.SerialException as e:
                 self.logger.warning(f"Serial issue (recoverable): {e}")
