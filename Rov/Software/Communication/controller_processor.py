@@ -44,11 +44,11 @@ YAW_BUTTON_VALUE = 1.0  # output when pressed
 # Inversions (set True if your axes feel backwards)
 INVERT = {
     "X": False,
-    "Y": True,    # set True to make forward positive
+    "Y": False,    # set True to make forward positive
     "Z": False,
-    "ROLL": False,
-    "PITCH": False,  # set True to make stick-up = pitch-up
-    "YAW": False,
+    "ROLL": True,
+    "PITCH": True,  # set True to make stick-up = pitch-up
+    "YAW": True,
 }
 
 class ControllerProcessor:

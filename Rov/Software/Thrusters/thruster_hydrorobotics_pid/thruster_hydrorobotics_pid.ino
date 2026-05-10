@@ -68,13 +68,13 @@ float max_thrust[6] = {
 // +z = up
 ThrusterConfig config[6] = {
   // FRONT LEFT
-  { -0.235,  0.1, 0.035,  -0.7071,  0.7071, 0 },
+  { -0.235,  0.1, 0.035,  -0.7071,  0, 0.7071},
   // FRONT RIGHT
-  {  0.235,  0.1, 0.035,  0.7071, 0.7071, 0},
+  {  0.235,  0.1, 0.035,  0.7071, 0, 0.7071},
   // REAR LEFT
-  { -0.235, -0.1, 0.035,   -0.7071, -0.7071, 0},
+  { -0.235, -0.1, 0.035,   -0.7071, 0, -0.7071},
   // REAR RIGHT
-  {  0.235, -0.1, 0.035,   0.7071,  -0.7071, 0},
+  {  0.235, -0.1, 0.035,   0.7071, 0, -0.7071},
   // T100 LEFT
   {  0.14,  0.15, 0,   0, 1, 0},
   // T100 RIGHT
@@ -115,6 +115,20 @@ void setup() {
   last_time = millis();
   last_cmd_time = millis();
 
+  // Allocate all 4 timers upfront to prevent library conflicts
+  ESP32PWM::allocateTimer(0);
+  ESP32PWM::allocateTimer(1);
+  ESP32PWM::allocateTimer(2);
+  ESP32PWM::allocateTimer(3);
+  
+  servoOpenClose.setPeriodHertz(50);
+  servoRotation.setPeriodHertz(50);
+  servoOpenClose.attach(SERVO_OPEN_CLOSE_PIN, SERVO_MIN_US, SERVO_MAX_US);
+  servoRotation.attach(SERVO_ROTATION_PIN, SERVO_MIN_US, SERVO_MAX_US);
+  // arm servos at neutral on startup
+  servoOpenClose.writeMicroseconds(SERVO_NEUTRAL);
+  servoRotation.writeMicroseconds(SERVO_NEUTRAL);
+
    // attach each ESC to its pin
   for (int i = 0; i < 6; i++) {
     escPWM[i].attachPin(ESC_PINS[i], PWM_FREQ, PWM_RESOLUTION);
@@ -125,13 +139,6 @@ void setup() {
     escPWM[i].writeScaled(SCALED_NEUTRAL);
   }
   delay(4000); // wait for ESC arming tone
-
-  servoOpenClose.attach(SERVO_OPEN_CLOSE_PIN, SERVO_MIN_US, SERVO_MAX_US);
-  servoRotation.attach(SERVO_ROTATION_PIN, SERVO_MIN_US, SERVO_MAX_US);
-
-  // arm servos at neutral on startup
-  servoOpenClose.writeMicroseconds(SERVO_NEUTRAL);
-  servoRotation.writeMicroseconds(SERVO_NEUTRAL);
 
   //initialise control values
   for (int i = 0; i < 8; i++) control_vec[i] = 0;
@@ -262,9 +269,9 @@ void loop() {
   // control logic
   mixThrusters();
 
-  //for (int i = 0; i < 6; i++){
-  //  ThrusterPID(thrusters[i], 1.0, 0.1); // example Kp and Ki values
-  //}
+  for (int i = 0; i < 6; i++){
+    ThrusterPID(thrusters[i], 1.0, 0.1); // example Kp and Ki values
+  }
 
   for (int i = 0; i < 1; i++){
     updateGripper(grippers[i]);
@@ -288,7 +295,7 @@ void loop() {
 
 void sendToESC(int idx, thruster &t){
   // convert t.output to ESC signal range and send via PWM or serial
-  float scaled = toScaled((float)t.desired);
+  float scaled = toScaled((float)t.output);
   escPWM[idx].writeScaled(scaled);
 }
 
@@ -301,7 +308,7 @@ void ThrusterPID(thruster &t, double k_p, double k_i){
   //if (t.integral < -1) t.integral = -1;
   //t.output = (k_p * t.error) + (k_i * t.integral);
   
-  float tau = 0.15f; // time constant (seconds)
+  float tau = 0.02f; // time constant (seconds)
 
   float alpha = dt / (tau + dt);  // proper discretization
 
@@ -314,7 +321,7 @@ void ThrusterPID(thruster &t, double k_p, double k_i){
 
 void mixThrusters(){
 
-  float wf = 1.0f, wt = 0.5f;   // force weight, torque weight
+  float wf = 1.0f, wt = 1.0f;   // force weight, torque weight
 
   float fx = control_vec[0], fy = control_vec[1], fz = control_vec[2];
   float tx = control_vec[3], ty = control_vec[4], tz = control_vec[5];
@@ -335,7 +342,7 @@ void mixThrusters(){
     float mz = c.x * c.dy - c.y * c.dx;
     float tau_i = (tx * mx + ty * my + tz * mz);
 
-    raw[i] = (wf * f) + (wt * tau_i);
+    raw[i] = applyDeadband((wf * f) + (wt * tau_i));
     if (fabs(raw[i]) > max_abs) max_abs = fabs(raw[i]);
   }
 
