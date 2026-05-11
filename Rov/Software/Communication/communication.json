@@ -1,6 +1,6 @@
 {
   "network": {
-    "host": "172.26.231.179",
+    "host": "172.26.12.247",
     "port": 5005,
     "client_reconnect_delay":5
   },

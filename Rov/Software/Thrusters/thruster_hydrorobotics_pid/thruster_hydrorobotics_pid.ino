@@ -2,7 +2,7 @@
 #include <ESP32Servo.h>
 #include <stdint.h>
 // Pin assignments
-const int ESC_PINS[6] = { A0, A1, A2, A3, A4, A5 };
+const int ESC_PINS[6] = { 5, 6, 7, 8, 9, 10 };
 
 // Protocol constants
 const uint8_t FRAME_MAGIC_0 = 0xAB;
@@ -10,8 +10,8 @@ const uint8_t FRAME_MAGIC_1 = 0xCD;
 const uint8_t TYPE_ACK      = 0x01;
 
 // Servo pins
-const int SERVO_OPEN_CLOSE_PIN = D2; 
-const int SERVO_ROTATION_PIN   = D3;
+const int SERVO_OPEN_CLOSE_PIN = 18; 
+const int SERVO_ROTATION_PIN   = 21;
 // PWM objects
 ESP32PWM escPWM[6];
 // Servo objects
@@ -59,7 +59,7 @@ struct ThrusterConfig {
 
 float max_thrust[6] = {
   1.0, 1.0, 1.0, 1.0,  // T200
-  0.4, 0.4             // T100
+  0.45, 0.45            // T100
 };
 
 // x is horizontal, y is forward/back
@@ -321,7 +321,7 @@ void ThrusterPID(thruster &t, double k_p, double k_i){
 
 void mixThrusters(){
 
-  float wf = 1.0f, wt = 1.0f;   // force weight, torque weight
+  float wf = 0.75f, wt = 1.0f;   // force weight, torque weight
 
   float fx = control_vec[0], fy = control_vec[1], fz = control_vec[2];
   float tx = control_vec[3], ty = control_vec[4], tz = control_vec[5];
