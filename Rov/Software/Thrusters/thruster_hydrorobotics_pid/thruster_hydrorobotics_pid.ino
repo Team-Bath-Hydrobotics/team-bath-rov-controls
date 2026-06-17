@@ -12,11 +12,6 @@ const uint8_t TYPE_ACK      = 0x01;
 // Servo pins
 const int SERVO_OPEN_CLOSE_PIN = 18; 
 const int SERVO_ROTATION_PIN   = 21;
-// PWM objects
-ESP32PWM escPWM[6];
-// Servo objects
-Servo servoOpenClose;
-Servo servoRotation;
 
 // ESC signal parameters
 const int    PWM_FREQ       = 50;
@@ -26,9 +21,25 @@ const float  SCALED_NEUTRAL = 0.075f; // 1500 µs → stopped
 const float  SCALED_MAX     = 0.095f; // 1900 µs → full forward
 
 // Pulse limits for MG996R (microseconds)
-const int SERVO_MIN_US  = 1000;
-const int SERVO_MAX_US  = 2000;
+const int SERVO_ROT_MIN_US  = 800;
+const int SERVO_ROT_MAX_US  = 2200;
+const int SERVO_OPEN_MIN_US  = 1100;
+const int SERVO_OPEN_MAX_US  = 1900;
 const int SERVO_NEUTRAL = 1500;
+
+// PWM objects
+ESP32PWM escPWM[6];
+
+// Servo objects
+Servo servoOpenClose;
+Servo servoRotation;
+
+// Servo state
+int servoOpenPosUS = SERVO_NEUTRAL;
+int servoRotPosUS  = SERVO_NEUTRAL;
+const int SERVO_STEP_US = 20;
+unsigned long lastServoStep = 0;
+const int SERVO_STEP_INTERVAL_MS = 40;
 
 // Timing
 double last_time = 0;  
@@ -123,8 +134,8 @@ void setup() {
   
   servoOpenClose.setPeriodHertz(50);
   servoRotation.setPeriodHertz(50);
-  servoOpenClose.attach(SERVO_OPEN_CLOSE_PIN, SERVO_MIN_US, SERVO_MAX_US);
-  servoRotation.attach(SERVO_ROTATION_PIN, SERVO_MIN_US, SERVO_MAX_US);
+  servoOpenClose.attach(SERVO_OPEN_CLOSE_PIN, SERVO_OPEN_MIN_US, SERVO_OPEN_MAX_US);
+  servoRotation.attach(SERVO_ROTATION_PIN, SERVO_ROT_MIN_US, SERVO_ROT_MAX_US);
   // arm servos at neutral on startup
   servoOpenClose.writeMicroseconds(SERVO_NEUTRAL);
   servoRotation.writeMicroseconds(SERVO_NEUTRAL);
@@ -259,9 +270,6 @@ void loop() {
       grippers[i].openDirection = 0;
       grippers[i].rotation = 0;
     }
-    // arm servos at neutral
-    servoOpenClose.writeMicroseconds(SERVO_NEUTRAL);
-    servoRotation.writeMicroseconds(SERVO_NEUTRAL);
     return;  // skip mixThrusters and ThrusterPID this iteration
   }
   
@@ -362,15 +370,22 @@ void updateGripper(gripper &g){
   g.rotation = control_vec[7];
 }
 
+void writeServoState(float direction, int &state, Servo &servo, int MIN, int MAX) {
+  if (direction > 0.5f) {
+    state += SERVO_STEP_US;
+  }
+  else if (direction < -0.5f) {
+    state -= SERVO_STEP_US;
+  }
+  state = constrain(state, MIN, MAX);
+  servo.writeMicroseconds(state);
+}
+
 void sendToServo(gripper &g) {
   // control_vec values are [-1, 1] — map to microseconds
-  int openUS     = SERVO_NEUTRAL + (int)(g.openDirection * 500);
-  int rotationUS = SERVO_NEUTRAL + (int)(g.rotation      * 500);
-
-  // clamp to safe range
-  openUS     = constrain(openUS,     SERVO_MIN_US, SERVO_MAX_US);
-  rotationUS = constrain(rotationUS, SERVO_MIN_US, SERVO_MAX_US);
-
-  servoOpenClose.writeMicroseconds(openUS);
-  servoRotation.writeMicroseconds(rotationUS);
+  if (millis() - lastServoStep >= SERVO_STEP_INTERVAL_MS) {
+    writeServoState(g.openDirection, servoOpenPosUS, servoOpenClose, SERVO_OPEN_MIN_US, SERVO_OPEN_MAX_US);
+    writeServoState(g.rotation, servoRotPosUS, servoRotation, SERVO_ROT_MIN_US, SERVO_ROT_MAX_US);
+    lastServoStep = millis();
+  }
 }
