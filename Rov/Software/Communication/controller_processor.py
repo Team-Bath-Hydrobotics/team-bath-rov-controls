@@ -1,4 +1,5 @@
 import sys
+import time
 import pygame
 
 DEADZONE = 0.05              # ignore very small stick movements
@@ -162,6 +163,14 @@ class ControllerProcessor:
     def init_joystick(self) -> pygame.joystick.Joystick:
         pygame.init()
         pygame.joystick.init()
+
+        # macOS discovers some Game Controller framework devices (notably wired
+        # Xbox controllers) asynchronously.  Pump events briefly before
+        # deciding that no controller exists.
+        discovery_deadline = time.monotonic() + 2.0
+        while pygame.joystick.get_count() < 1 and time.monotonic() < discovery_deadline:
+            pygame.event.pump()
+            time.sleep(0.05)
 
         if pygame.joystick.get_count() < 1:
             print("No joystick/gamepad detected. Please plug one in.", file=sys.stderr)

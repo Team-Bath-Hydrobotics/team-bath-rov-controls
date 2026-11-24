@@ -28,8 +28,14 @@ import json
 import traceback
 import threading
 import struct
-from .controller_processor import ControllerProcessor
-from .utils import read_expected_keys, validate_serial_packet
+# Support both package execution (`python -m communication.laptop_server`) and
+# direct execution from the repository root (`python communication/laptop_server.py`).
+if __package__:
+    from .controller_processor import ControllerProcessor
+    from .utils import read_expected_keys, validate_serial_packet
+else:
+    from controller_processor import ControllerProcessor
+    from utils import read_expected_keys, validate_serial_packet
 # --------------------- configuration ---------------------
 communication_path = Path(__file__).resolve().parent / "communication.json"
 with communication_path.open("r") as f:
@@ -49,6 +55,8 @@ def start_server(host: str, port: int) -> socket.socket:
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)  # quick restart after closing
     try:
+        print(f"attempting to bind to {host}, {port}")
+
         srv.bind((host, port))
     except OSError as exc:
         if exc.errno == 49:
