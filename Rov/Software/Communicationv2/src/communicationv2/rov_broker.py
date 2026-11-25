@@ -39,9 +39,14 @@ class RovBroker:
         sensor_handler_cls: Type[SensorHandler],
         input_handler_cls: Type[InputHandler],
         video_handler_cls: Type[VideoHandler],
+        config_path: str | Path | None = None,
     ):
         self.logger = logger
-        communication_path = Path(__file__).resolve().parent / "communication.json"
+        communication_path = (
+            Path(config_path)
+            if config_path is not None
+            else Path(__file__).resolve().parent / "communication.json"
+        )
         with communication_path.open("r") as f:
             communication_config = json.load(f)
         self.host = communication_config["network"]["host"]
