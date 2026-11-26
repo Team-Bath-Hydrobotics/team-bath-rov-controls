@@ -1,6 +1,8 @@
 # team-bath-rov-controls
 Controls Software for TBHy
 
+If you wish to develop code that needs communication between your laptop and the Raspberry Pi, please follow the setup instructions [here](Rov/Laptop_Communication_Setup/README.md)
+
 ## Structure
 This repo contains two seperate segments:
 1 - Controls code for the ROV
