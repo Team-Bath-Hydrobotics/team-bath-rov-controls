@@ -119,6 +119,7 @@ rsync -az "${RSYNC_DELETE[@]}" \
 echo "Uploading the offline Python bundle..."
 rsync -az --delete \
     --exclude uv-cache/ \
+    --exclude uv.tar.gz \
     "$STAGE_DIR/" "$PI_TARGET:~/$PI_REMOTE_DIR/.deploy_bundle/"
 
 echo "Installing the offline bundle on the Pi..."

@@ -47,7 +47,7 @@ The Windows script requires [Windows Subsystem for Linux (WSL)](https://learn.mi
 
 ```bash
 sudo apt update
-sudo apt install -y rsync curl tar
+sudo apt install -y rsync curl tar openssh-client
 ```
 
 Both scripts delete remote project files that are absent locally. Pass `-NoDelete` to `deploy_to_pi.ps1`, or set `DEPLOY_DELETE=0 ./deploy_to_pi.sh`, to keep such files on the Pi.
