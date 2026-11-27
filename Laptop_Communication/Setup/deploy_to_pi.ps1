@@ -10,7 +10,7 @@ does not need internet access.
 [CmdletBinding()]
 param(
     [string]$PiTarget = "tbhy@10.0.0.2",
-    [string]$PiRemoteDirectory = "dev/team-bath-rov-controls",
+    [string]$PiRemoteDirectory = "dev/team-bath-rov-controls/Rov/Software",
     [switch]$NoDelete
 )
 

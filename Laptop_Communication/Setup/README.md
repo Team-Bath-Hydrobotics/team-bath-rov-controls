@@ -27,9 +27,9 @@ ssh pi
 
 ### Uploading Control Code to Raspberry PI
 
-These deployment scripts upload the repository, the Pi-compatible `uv` binary,
+These deployment scripts upload `Rov/Software`, the Pi-compatible `uv` binary,
 and an offline Python environment. The Pi does not need internet access; the
-computer running the script does.
+computer running the script does. Surface and Float code are not deployed.
 
 **Via Mac Terminal:**
 

@@ -8,7 +8,7 @@ SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 REPO_ROOT=$(cd -- "$SCRIPT_DIR/../.." && pwd)
 SOFTWARE_DIR="$REPO_ROOT/Rov/Software"
 PI_TARGET=${PI_TARGET:-tbhy@10.0.0.2}
-PI_REMOTE_DIR=${PI_REMOTE_DIR:-dev/team-bath-rov-controls}
+PI_REMOTE_DIR=${PI_REMOTE_DIR:-dev/team-bath-rov-controls/Rov/Software}
 DEPLOY_DELETE=${DEPLOY_DELETE:-1}
 
 fail() {
@@ -20,12 +20,12 @@ require_command() {
     command -v "$1" >/dev/null 2>&1 || fail "'$1' is required. $2"
 }
 
-for command in ssh rsync curl tar awk; do
+for command in ssh rsync curl tar; do
     require_command "$command" "Install it and try again."
 done
 
-if [ ! -f "$SOFTWARE_DIR/pyproject.toml" ] || [ ! -f "$SOFTWARE_DIR/poetry.lock" ]; then
-    fail "Could not find Rov/Software/pyproject.toml and poetry.lock."
+if [ ! -f "$SOFTWARE_DIR/pyproject.toml" ] || [ ! -f "$SOFTWARE_DIR/uv.lock" ]; then
+    fail "Could not find Rov/Software/pyproject.toml and uv.lock."
 fi
 
 if ! command -v uv >/dev/null 2>&1; then
@@ -53,8 +53,8 @@ esac
 
 PI_PYTHON_MAJOR=${PI_PYTHON%%.*}
 PI_PYTHON_MINOR=${PI_PYTHON#*.}
-if [ "$PI_PYTHON_MAJOR" -ne 3 ] || [ "$PI_PYTHON_MINOR" -lt 10 ]; then
-    fail "The control software requires Python 3.10 or newer; the Pi has Python $PI_PYTHON."
+if [ "$PI_PYTHON_MAJOR" -ne 3 ] || [ "$PI_PYTHON_MINOR" -lt 9 ]; then
+    fail "The control software requires Python 3.9 or newer; the Pi has Python $PI_PYTHON."
 fi
 
 STAGE_DIR=$(mktemp -d "${TMPDIR:-/tmp}/rov-deploy.XXXXXX")
@@ -64,24 +64,9 @@ cleanup() {
 trap cleanup EXIT
 
 REQUIREMENTS_FILE="$STAGE_DIR/requirements.txt"
-# Poetry's lockfile is the source of truth for this project. Build a fully
-# pinned requirements file from its main dependency group without requiring
-# Poetry to be installed on the deployment computer.
-awk '
-    function emit() {
-        if (name != "" && version != "" && groups ~ /"main"/ && optional != "true") {
-            print name "==" version
-        }
-    }
-    /^\[\[package\]\]$/ { emit(); name = version = groups = optional = ""; next }
-    /^name = / { name = $3; gsub(/"/, "", name); next }
-    /^version = / { version = $3; gsub(/"/, "", version); next }
-    /^optional = / { optional = $3; next }
-    /^groups = / { groups = $0; next }
-    END { emit() }
-' "$SOFTWARE_DIR/poetry.lock" > "$REQUIREMENTS_FILE"
-
-[ -s "$REQUIREMENTS_FILE" ] || fail "No main dependencies were found in poetry.lock."
+# Export the already-locked dependencies for the Pi wheel bundle. --locked
+# keeps deployment reproducible and fails if pyproject.toml and uv.lock drift.
+uv export --directory "$SOFTWARE_DIR" --locked --format requirements-txt --no-hashes --output-file "$REQUIREMENTS_FILE"
 
 UV_VERSION=$(uv --version | awk '{print $2}')
 UV_ARCHIVE="$STAGE_DIR/uv.tar.gz"
@@ -106,7 +91,7 @@ if [ "$DEPLOY_DELETE" = "1" ]; then
     RSYNC_DELETE=(--delete)
 fi
 
-echo "Uploading repository contents to $PI_TARGET..."
+echo "Uploading Rov/Software to $PI_TARGET..."
 rsync -az "${RSYNC_DELETE[@]}" \
     --exclude .git/ \
     --exclude .idea/ \
@@ -114,7 +99,7 @@ rsync -az "${RSYNC_DELETE[@]}" \
     --exclude __pycache__/ \
     --exclude '*.pyc' \
     --exclude .env \
-    "$REPO_ROOT/" "$PI_TARGET:~/$PI_REMOTE_DIR/"
+    "$SOFTWARE_DIR/" "$PI_TARGET:~/$PI_REMOTE_DIR/"
 
 echo "Uploading the offline Python bundle..."
 rsync -az --delete \
@@ -127,9 +112,8 @@ REMOTE_DIR_QUOTED=$(printf '%q' "$PI_REMOTE_DIR")
 ssh "$PI_TARGET" "PI_REMOTE_DIR=$REMOTE_DIR_QUOTED bash -s" <<'REMOTE_SCRIPT'
 set -euo pipefail
 
-repo="$HOME/$PI_REMOTE_DIR"
-bundle="$repo/.deploy_bundle"
-software="$repo/Rov/Software"
+software="$HOME/$PI_REMOTE_DIR"
+bundle="$software/.deploy_bundle"
 
 install -d -m 755 "$HOME/.local/bin"
 install -m 755 "$bundle/uv-aarch64-unknown-linux-gnu/uv" "$HOME/.local/bin/uv" 2>/dev/null || \
@@ -140,11 +124,11 @@ rm -rf "$software/.venv"
 site_packages=$("$software/.venv/bin/python" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')
 cp -a "$bundle/site-packages/." "$site_packages/"
 
-"$software/.venv/bin/python" -c 'import dotenv, pygame, serial; print("Offline dependencies installed successfully")'
+"$software/.venv/bin/python" -c 'import serial; print("Offline dependencies installed successfully")'
 "$HOME/.local/bin/uv" --version
 REMOTE_SCRIPT
 
 echo ""
 echo "Deployment complete."
 echo "Pi uv: ~/.local/bin/uv"
-echo "Control environment: ~/$PI_REMOTE_DIR/Rov/Software/.venv"
+echo "Control environment: ~/$PI_REMOTE_DIR/.venv"

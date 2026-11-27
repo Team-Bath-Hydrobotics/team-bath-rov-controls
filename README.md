@@ -1,7 +1,7 @@
 # team-bath-rov-controls
 Controls Software for TBHy
 
-If you wish to develop code that needs communication between your laptop and the Raspberry Pi, please follow the setup instructions [here](Rov/Laptop_Communication_Setup/README.md)
+If you wish to develop code that needs communication between your laptop and the Raspberry Pi, please follow the setup instructions [here](Laptop_Communication/Setup/README.md)
 
 ## Structure
 This repo contains two seperate segments:
@@ -16,17 +16,21 @@ Sub folders contain readme's on how to use the code within them.
 
 ## Running thrusters
 
-Run the bridge (locally or on the jetson), runs without camera streaming
-`python3 -m system_launcher --bridge`
-or
-`poetry run python -m system_launcher --bridge`
-Run the camera streamer (locally or on the jetson)
-`python3 -m system_launcher --camera`
-or
-`poetry run python -m system_launcher --camera`
+From `Rov/Software`, create the locked environment once:
 
-Run the laptop server on a competition laptop
-`poetry run python -m Communication.laptop_server`
+`uv sync`
+
+Run the bridge (locally or on the Jetson), without camera streaming:
+
+`uv run python -m system_launcher --bridge`
+
+Run the camera streamer (locally or on the Jetson):
+
+`uv run python -m system_launcher --camera`
+
+Run the laptop server on a competition laptop:
+
+`uv run python -m Communication.laptop_server`
 
 ## Camera test
 ffplay -rtsp_transport udp \
