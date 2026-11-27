@@ -7,9 +7,9 @@ import time
 from pathlib import Path
 from typing import Type
 
-from .input_handler import InputHandler
-from .sensor_handler import SensorHandler
-from .video_handler import VideoHandler
+from .handler_base_classes.input_handler import InputHandler
+from .handler_base_classes.sensor_handler import SensorHandler
+from .handler_base_classes.video_handler import VideoHandler
 
 # Control input from laptop_server.py, same format as before
 LENGTH_STRUCT = struct.Struct("!Q")
@@ -20,15 +20,13 @@ TELEMETRY_LENGTH_STRUCT = struct.Struct("Q")
 TELEMETRY_RATE_HZ = 20.0  # same rate as the packet simulator
 MAX_RECONNECT_DELAY_S = 20.0
 INPUT_ERROR_LOG_INTERVAL_S = 5.0
-
-
 class RovBroker:
     """
-    Passes data between the surface and the handlers. It never touches hardware.
+    Passes data between the surface and supplied handler implementations.
 
     - Control input: laptop server (until there is an input processor) -> input handler
     - Telemetry: sensor handler -> telemetry processor
-    - Video: creates the video handler when it starts, and does nothing else with it
+    - Video: creates, starts, and closes the selected video handler
 
     communication.json: "network" is the laptop server, as before. The telemetry
     processor connects to the ROV on "telemetry_processor" (optional, defaults to
@@ -38,12 +36,17 @@ class RovBroker:
     def __init__(
         self,
         logger,
-        sensor_handler: SensorHandler,
-        input_handler: InputHandler,
-        video_handler_cls: Type[VideoHandler] = VideoHandler,
+        sensor_handler_cls: Type[SensorHandler],
+        input_handler_cls: Type[InputHandler],
+        video_handler_cls: Type[VideoHandler],
+        config_path: str | Path | None = None,
     ):
         self.logger = logger
-        communication_path = Path(__file__).resolve().parent / "communication.json"
+        communication_path = (
+            Path(config_path)
+            if config_path is not None
+            else Path(__file__).resolve().parent / "communication.json"
+        )
         with communication_path.open("r") as f:
             communication_config = json.load(f)
         self.host = communication_config["network"]["host"]
@@ -54,16 +57,17 @@ class RovBroker:
         telemetry_config = communication_config.get("telemetry_processor", {})
         self.telemetry_host = telemetry_config.get("host", "0.0.0.0")
         self.telemetry_port = telemetry_config.get("port", 52525)
-        self.sensor_handler = sensor_handler
-        self.input_handler = input_handler
+        self.sensor_handler = sensor_handler_cls(logger)
+        self.input_handler = input_handler_cls(logger)
         self.video_handler_cls = video_handler_cls
         self.video_handler = None
         self._last_input_error_log = float("-inf")
 
     def run(self, stop_event: threading.Event):
         """Run until stop_event is set or Ctrl+C."""
-        # Created once when the broker starts; the broker does nothing else with it.
+        # Created and started once when the broker starts.
         self.video_handler = self.video_handler_cls(self.logger)
+        self.video_handler.start(stop_event)
         self.logger.info(
             f"Handlers: sensor={type(self.sensor_handler).__name__}, "
             f"input={type(self.input_handler).__name__}, "

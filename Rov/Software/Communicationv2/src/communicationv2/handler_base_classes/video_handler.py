@@ -10,5 +10,8 @@ class VideoHandler:
     def __init__(self, logger):
         self.logger = logger
 
+    def start(self, stop_event) -> None:
+        """Start video work. Base handlers have no video source."""
+
     def close(self) -> None:
         """Called once when the broker stops."""

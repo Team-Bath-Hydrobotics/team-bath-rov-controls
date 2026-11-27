@@ -1,7 +1,7 @@
 from typing import Sequence
 
 
-class InputHandler:
+class InputHandler():
     """
     Where the ROV broker sends control input. The broker calls handle_input()
     for every control vector it receives (about 50 times a second), so it must
