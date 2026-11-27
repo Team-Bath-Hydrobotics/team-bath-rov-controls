@@ -51,3 +51,15 @@ sudo apt install -y rsync curl tar openssh-client
 ```
 
 Both scripts delete remote project files that are absent locally. Pass `-NoDelete` to `deploy_to_pi.ps1`, or set `DEPLOY_DELETE=0 ./deploy_to_pi.sh`, to keep such files on the Pi.
+
+### Camera system dependencies
+
+The deployment scripts bundle Python dependencies such as NumPy and pyserial.
+The camera streamer additionally uses Raspberry Pi OS system libraries, which
+cannot be cross-platform bundled with `uv`. Before running
+`uv run python -m system_launcher --camera` on a Pi, install the required
+packages on the Pi image:
+
+```bash
+sudo apt install -y python3-gi gir1.2-gstreamer-1.0 gir1.2-gst-rtsp-server-1.0 gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-ugly gstreamer1.0-libcamera v4l-utils
+```

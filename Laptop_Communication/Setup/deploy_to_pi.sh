@@ -124,7 +124,7 @@ rm -rf "$software/.venv"
 site_packages=$("$software/.venv/bin/python" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')
 cp -a "$bundle/site-packages/." "$site_packages/"
 
-"$software/.venv/bin/python" -c 'import serial; print("Offline dependencies installed successfully")'
+"$software/.venv/bin/python" -c 'import numpy, serial; print("Offline dependencies installed successfully")'
 "$HOME/.local/bin/uv" --version
 REMOTE_SCRIPT
 
