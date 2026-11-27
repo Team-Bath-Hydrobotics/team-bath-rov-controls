@@ -27,19 +27,27 @@ ssh pi
 
 ### Uploading Control Code to Raspberry PI
 
-From the repository root, run the command for your operating system to upload its contents to the Raspberry Pi:
+These deployment scripts upload the repository, the Pi-compatible `uv` binary,
+and an offline Python environment. The Pi does not need internet access; the
+computer running the script does.
 
 **Via Mac Terminal:**
 
 ```bash
-rsync -avz ./ tbhy@10.0.0.2:~/dev/team-bath-rov-controls/ --delete
+./deploy_to_pi.sh
 ```
 
 **On Windows PowerShell:**
 
 ```powershell
-$repo = (wsl.exe wslpath -a $PWD.Path).Trim()
-wsl.exe rsync -avz --delete "$repo/" tbhy@10.0.0.2:~/dev/team-bath-rov-controls/
+.\deploy_to_pi.ps1
 ```
 
-This requires [Windows Subsystem for Linux (WSL)](https://learn.microsoft.com/windows/wsl/install) with `rsync` installed (for example, `sudo apt install rsync`). The command automatically converts the current PowerShell directory to its WSL path and removes files on the Pi that have been deleted locally.
+The Windows script requires [Windows Subsystem for Linux (WSL)](https://learn.microsoft.com/windows/wsl/install). In WSL, install the required tools once:
+
+```bash
+sudo apt update
+sudo apt install -y rsync curl tar
+```
+
+Both scripts delete remote project files that are absent locally. Pass `-NoDelete` to `deploy_to_pi.ps1`, or set `DEPLOY_DELETE=0 ./deploy_to_pi.sh`, to keep such files on the Pi.
