@@ -25,10 +25,12 @@ if (-not (Test-Path $scriptPath)) {
     throw "Could not find deploy_to_pi.sh next to this script."
 }
 
-$wslScriptPath = (wsl.exe wslpath -a $scriptPath).Trim()
-if (-not $wslScriptPath) {
+$wslPathInput = $scriptPath -replace '\\', '/'
+$wslScriptPath = wsl.exe wslpath -a -u $wslPathInput
+if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($wslScriptPath)) {
     throw "Could not convert the deployment script path for WSL."
 }
+$wslScriptPath = $wslScriptPath.Trim()
 
 $deleteValue = if ($NoDelete) { "0" } else { "1" }
 Write-Host "Preparing and deploying an offline bundle through WSL..." -ForegroundColor Cyan
