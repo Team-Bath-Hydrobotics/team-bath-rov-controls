@@ -31,6 +31,13 @@ These deployment scripts upload `Rov/Software`, the Pi-compatible `uv` binary,
 and an offline Python environment. The Pi does not need internet access; the
 computer running the script does. Surface and Float code are not deployed.
 By default, the code is installed at `/home/tbhy/rov-software` on the Pi.
+Run the communications broker without internet access with:
+
+```bash
+~/rov-software/.venv/bin/communicationv2
+```
+
+After deployment, the same command is available as `run-software`.
 
 **Via Mac Terminal:**
 

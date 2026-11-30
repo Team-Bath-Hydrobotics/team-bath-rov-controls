@@ -1,3 +1,4 @@
+import ctypes
 import sys
 import pygame
 
@@ -40,6 +41,24 @@ BUTTON_CCW_WRIST = 13 # e.g. DPAD left
 BUTTON_CW_WRIST = 14 # e.g. DPAD right
 
 YAW_BUTTON_VALUE = 1.0  # output when pressed
+
+
+def allow_macos_controller_discovery() -> None:
+    """Give macOS GameController time to publish USB controllers to SDL."""
+    if sys.platform != "darwin":
+        return
+
+    core_foundation = ctypes.CDLL(
+        "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
+    )
+    core_foundation.CFRunLoopRunInMode.argtypes = (
+        ctypes.c_void_p,
+        ctypes.c_double,
+        ctypes.c_bool,
+    )
+    core_foundation.CFRunLoopRunInMode.restype = ctypes.c_int
+    default_mode = ctypes.c_void_p.in_dll(core_foundation, "kCFRunLoopDefaultMode")
+    core_foundation.CFRunLoopRunInMode(default_mode, 1.0, False)
 
 # Inversions (set True if your axes feel backwards)
 INVERT = {
@@ -161,6 +180,7 @@ class ControllerProcessor:
     
     def init_joystick(self) -> pygame.joystick.Joystick:
         pygame.init()
+        allow_macos_controller_discovery()
         pygame.joystick.init()
 
         if pygame.joystick.get_count() < 1:
@@ -188,4 +208,3 @@ class ControllerProcessor:
         print("hats:", " ".join(hats))
         print("vec: ", " ".join(f"{v:+0.3f}" for v in vector))
         print("-" * 60)
-    

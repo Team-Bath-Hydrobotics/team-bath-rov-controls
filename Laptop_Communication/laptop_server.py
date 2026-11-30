@@ -28,10 +28,10 @@ import json
 import traceback
 import threading
 import struct
-from .controller_processor import ControllerProcessor
-from .utils import read_expected_keys, validate_serial_packet
+from controller_processor import ControllerProcessor
+from utils import read_expected_keys, validate_serial_packet
 # --------------------- configuration ---------------------
-communication_path = Path(__file__).resolve().parent / "communication.json"
+communication_path = Path(__file__).resolve().parent / "config" / "communication.json"
 with communication_path.open("r") as f:
     communication_config = json.load(f)
 

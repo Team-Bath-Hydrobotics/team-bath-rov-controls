@@ -7,6 +7,7 @@ set -euo pipefail
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 REPO_ROOT=$(cd -- "$SCRIPT_DIR/../.." && pwd)
 SOFTWARE_DIR="$REPO_ROOT/Rov/Software"
+COMMUNICATION_DIR="$SOFTWARE_DIR/Communicationv2"
 PI_TARGET=${PI_TARGET:-tbhy@10.0.0.2}
 PI_REMOTE_DIR=${PI_REMOTE_DIR:-rov-software}
 DEPLOY_DELETE=${DEPLOY_DELETE:-1}
@@ -26,6 +27,10 @@ done
 
 if [ ! -f "$SOFTWARE_DIR/pyproject.toml" ] || [ ! -f "$SOFTWARE_DIR/uv.lock" ]; then
     fail "Could not find Rov/Software/pyproject.toml and uv.lock."
+fi
+
+if [ ! -f "$COMMUNICATION_DIR/pyproject.toml" ] || [ ! -f "$COMMUNICATION_DIR/uv.lock" ]; then
+    fail "Could not find Rov/Software/Communicationv2/pyproject.toml and uv.lock."
 fi
 
 if ! command -v uv >/dev/null 2>&1; then
@@ -64,9 +69,11 @@ cleanup() {
 trap cleanup EXIT
 
 REQUIREMENTS_FILE="$STAGE_DIR/requirements.txt"
+COMMUNICATION_REQUIREMENTS_FILE="$STAGE_DIR/communicationv2-requirements.txt"
 # Export the already-locked dependencies for the Pi wheel bundle. --locked
 # keeps deployment reproducible and fails if pyproject.toml and uv.lock drift.
 uv export --directory "$SOFTWARE_DIR" --locked --format requirements-txt --no-hashes --output-file "$REQUIREMENTS_FILE"
+uv export --directory "$COMMUNICATION_DIR" --locked --format requirements-txt --no-hashes --no-emit-project --output-file "$COMMUNICATION_REQUIREMENTS_FILE"
 
 UV_VERSION=$(uv --version | awk '{print $2}')
 UV_ARCHIVE="$STAGE_DIR/uv.tar.gz"
@@ -85,6 +92,17 @@ UV_CACHE_DIR="$STAGE_DIR/uv-cache" uv pip install \
     --python-version "$PI_PYTHON" \
     --only-binary :all: \
     --requirement "$REQUIREMENTS_FILE"
+
+# Communicationv2 depends on the `common` package from Git. Resolve it on the
+# connected laptop and install the resulting pure-Python packages into the same
+# offline bundle, rather than letting the Pi try to contact GitHub.
+UV_CACHE_DIR="$STAGE_DIR/uv-cache" uv pip install \
+    --target "$STAGE_DIR/site-packages" \
+    --python-platform "$UV_TARGET" \
+    --python-version "$PI_PYTHON" \
+    --requirement "$COMMUNICATION_REQUIREMENTS_FILE"
+
+uv build --directory "$COMMUNICATION_DIR" --wheel --out-dir "$STAGE_DIR/wheels"
 
 RSYNC_DELETE=()
 if [ "$DEPLOY_DELETE" = "1" ]; then
@@ -120,11 +138,23 @@ install -m 755 "$bundle/uv-aarch64-unknown-linux-gnu/uv" "$HOME/.local/bin/uv" 2
     install -m 755 "$bundle/uv-armv7-unknown-linux-gnueabihf/uv" "$HOME/.local/bin/uv"
 
 rm -rf "$software/.venv"
-"$HOME/.local/bin/uv" venv --python "$(command -v python3)" --no-python-downloads "$software/.venv"
+"$HOME/.local/bin/uv" venv --python "$(command -v python3)" --no-python-downloads --system-site-packages "$software/.venv"
 site_packages=$("$software/.venv/bin/python" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')
 cp -a "$bundle/site-packages/." "$site_packages/"
+# Installing the locally built wheel in the virtual environment creates the
+# `communicationv2` console command with the Pi virtualenv's Python shebang.
+"$HOME/.local/bin/uv" pip install --python "$software/.venv/bin/python" --no-deps "$bundle/wheels"/*.whl
+ln -sfn "$software/.venv/bin/communicationv2" "$HOME/.local/bin/run-software"
+alias_line="alias run-software=\"$software/.venv/bin/communicationv2\""
+if ! grep -Fqx "$alias_line" "$HOME/.bashrc" 2>/dev/null; then
+    printf '\n%s\n' "$alias_line" >> "$HOME/.bashrc"
+fi
 
-"$software/.venv/bin/python" -c 'import numpy, serial; print("Offline dependencies installed successfully")'
+"$software/.venv/bin/python" -c 'import communicationv2, common, numpy, serial; print("Offline dependencies installed successfully")'
+"$software/.venv/bin/python" -c 'import gi; print("PyGObject is available")' || {
+    echo "PyGObject is unavailable. Run ./provision_pi_camera.sh from the laptop, then deploy again." >&2
+    exit 1
+}
 "$HOME/.local/bin/uv" --version
 REMOTE_SCRIPT
 
@@ -132,3 +162,5 @@ echo ""
 echo "Deployment complete."
 echo "Pi uv: ~/.local/bin/uv"
 echo "Control environment: ~/$PI_REMOTE_DIR/.venv"
+echo "Communications broker: ~/$PI_REMOTE_DIR/.venv/bin/communicationv2"
+echo "Shortcut: run-software"
