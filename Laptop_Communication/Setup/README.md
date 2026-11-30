@@ -30,6 +30,7 @@ ssh pi
 These deployment scripts upload `Rov/Software`, the Pi-compatible `uv` binary,
 and an offline Python environment. The Pi does not need internet access; the
 computer running the script does. Surface and Float code are not deployed.
+By default, the code is installed at `/home/tbhy/rov-software` on the Pi.
 
 **Via Mac Terminal:**
 

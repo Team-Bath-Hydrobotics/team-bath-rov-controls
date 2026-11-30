@@ -8,7 +8,7 @@ SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 REPO_ROOT=$(cd -- "$SCRIPT_DIR/../.." && pwd)
 SOFTWARE_DIR="$REPO_ROOT/Rov/Software"
 PI_TARGET=${PI_TARGET:-tbhy@10.0.0.2}
-PI_REMOTE_DIR=${PI_REMOTE_DIR:-dev/team-bath-rov-controls/Rov/Software}
+PI_REMOTE_DIR=${PI_REMOTE_DIR:-rov-software}
 DEPLOY_DELETE=${DEPLOY_DELETE:-1}
 
 fail() {
