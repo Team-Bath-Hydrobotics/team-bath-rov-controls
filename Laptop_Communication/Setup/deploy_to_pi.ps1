@@ -32,6 +32,13 @@ if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($wslScriptPath)) {
 }
 $wslScriptPath = $wslScriptPath.Trim()
 
+# Git for Windows may have converted this Bash file to CRLF. WSL's Bash treats
+# the carriage return as part of `pipefail`, so normalize it before execution.
+& wsl.exe sed -i 's/\r$//' $wslScriptPath
+if ($LASTEXITCODE -ne 0) {
+    throw "Could not normalize the deployment script's line endings for WSL."
+}
+
 $deleteValue = if ($NoDelete) { "0" } else { "1" }
 Write-Host "Preparing and deploying an offline bundle through WSL..." -ForegroundColor Cyan
 & wsl.exe env "PI_TARGET=$PiTarget" "PI_REMOTE_DIR=$PiRemoteDirectory" "DEPLOY_DELETE=$deleteValue" bash $wslScriptPath

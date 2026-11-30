@@ -26,6 +26,13 @@ if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($wslScriptPath)) {
 }
 $wslScriptPath = $wslScriptPath.Trim()
 
+# Git for Windows may have converted this Bash file to CRLF. WSL's Bash treats
+# the carriage return as part of `pipefail`, so normalize it before execution.
+& wsl.exe sed -i 's/\r$//' $wslScriptPath
+if ($LASTEXITCODE -ne 0) {
+    throw "Could not normalize the provisioning script's line endings for WSL."
+}
+
 Write-Host "Preparing the Pi camera package bundle through Docker..." -ForegroundColor Cyan
 & wsl.exe env "PI_TARGET=$PiTarget" "PI_CACHE_DIR=$PiCacheDirectory" bash $wslScriptPath
 
