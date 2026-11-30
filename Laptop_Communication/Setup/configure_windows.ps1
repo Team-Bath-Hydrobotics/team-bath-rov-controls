@@ -5,6 +5,8 @@ $PI_USER = "tbhy"
 $PI_IP = "10.0.0.2"
 $PREFIX_LENGTH = 24
 $DEFAULT_LOCAL_IP = "10.0.0.1"
+$CONTROL_PORT = 5005
+$FIREWALL_RULE_NAME = "TBHy ROV control TCP $CONTROL_PORT"
 
 Write-Host "==========================================" -ForegroundColor Cyan
 Write-Host "   Raspberry Pi Direct Connection Setup   " -ForegroundColor Cyan
@@ -44,7 +46,26 @@ New-NetIPAddress -InterfaceAlias $ADAPTER_NAME -IPAddress $LOCAL_IP -PrefixLengt
 Write-Host "Static IP configured!" -ForegroundColor Green
 Write-Host ""
 
-# 3. Check for existing SSH key or generate a new one
+# 3. Allow the Pi to connect to the laptop control server over the direct link.
+# Direct Ethernet connections are often classified as Public by Windows, whose
+# default firewall policy blocks this incoming TCP connection.
+$firewallRule = Get-NetFirewallRule -DisplayName $FIREWALL_RULE_NAME -ErrorAction SilentlyContinue
+if ($firewallRule) {
+    Set-NetFirewallRule -InputObject $firewallRule -Enabled True -Direction Inbound -Action Allow -Profile Any | Out-Null
+    Write-Host "Existing control-server firewall rule enabled." -ForegroundColor Green
+} else {
+    New-NetFirewallRule `
+        -DisplayName $FIREWALL_RULE_NAME `
+        -Direction Inbound `
+        -Action Allow `
+        -Protocol TCP `
+        -LocalPort $CONTROL_PORT `
+        -Profile Any | Out-Null
+    Write-Host "Firewall rule added for incoming TCP port $CONTROL_PORT." -ForegroundColor Green
+}
+Write-Host ""
+
+# 4. Check for existing SSH key or generate a new one
 $SSH_DIR = "$env:USERPROFILE\.ssh"
 if (-not (Test-Path $SSH_DIR)) {
     New-Item -ItemType Directory -Path $SSH_DIR -Force | Out-Null
@@ -66,7 +87,7 @@ if (Test-Path $ED25519_PUB) {
 }
 Write-Host ""
 
-# 4. Copy SSH public key to the Raspberry Pi (Windows equivalent of ssh-copy-id)
+# 5. Copy SSH public key to the Raspberry Pi (Windows equivalent of ssh-copy-id)
 Write-Host "Copying SSH key to $PI_USER@$PI_IP..."
 Write-Host "Enter the Raspberry Pi password when prompted:" -ForegroundColor Yellow
 
@@ -76,7 +97,7 @@ $REMOTE_CMD = "mkdir -p ~/.ssh && chmod 700 ~/.ssh && grep -qxF '$PUB_KEY_CONTEN
 ssh "$PI_USER@$PI_IP" $REMOTE_CMD
 Write-Host ""
 
-# 5. Add 'ssh pi' shortcut and keepalive settings to ~/.ssh/config
+# 6. Add 'ssh pi' shortcut and keepalive settings to ~/.ssh/config
 $CONFIG_FILE = "$SSH_DIR\config"
 if (-not (Test-Path $CONFIG_FILE)) {
     New-Item -ItemType File -Path $CONFIG_FILE -Force | Out-Null
