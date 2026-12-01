@@ -35,6 +35,12 @@ sudo networksetup -setmanual "$ADAPTER_NAME" "$LOCAL_IP" "$SUBNET_MASK" ""
 echo "Static IP configured!"
 echo ""
 
+echo "macOS Network Sharing may also be required for the Ethernet link."
+echo "If the Pi cannot reach this Mac, open System Settings > General > Sharing"
+echo "and enable Internet Sharing: share your active connection (for example Wi-Fi)"
+echo "with computers using '$ADAPTER_NAME'."
+echo ""
+
 # 3. Check for existing SSH key or generate a new one
 mkdir -p ~/.ssh
 chmod 700 ~/.ssh
@@ -58,27 +64,27 @@ echo "Enter the Raspberry Pi password when prompted:"
 ssh-copy-id -i "$KEY_PATH" "$PI_USER@$PI_IP"
 echo ""
 
-# 5. Add 'ssh pi' shortcut and keepalive settings to ~/.ssh/config
+# 5. Add 'ssh rov' shortcut and keepalive settings to ~/.ssh/config
 CONFIG_FILE="$HOME/.ssh/config"
 touch "$CONFIG_FILE"
 chmod 600 "$CONFIG_FILE"
 
-if ! grep -q "Host pi" "$CONFIG_FILE"; then
+if ! grep -q "Host rov" "$CONFIG_FILE"; then
     cat <<EOF >> "$CONFIG_FILE"
 
-Host pi
+Host rov
     HostName $PI_IP
     User $PI_USER
     ServerAliveInterval 30
     ServerAliveCountMax 3
 EOF
-    echo "Added 'Host pi' shortcut to ~/.ssh/config"
+    echo "Added 'Host rov' shortcut to ~/.ssh/config"
 else
-    echo "'Host pi' already exists in ~/.ssh/config (skipping)"
+    echo "'Host rov' already exists in ~/.ssh/config (skipping)"
 fi
 
 echo ""
 echo "=========================================="
 echo "Setup complete! You can now connect using:"
-echo "  ssh pi"
+echo "  ssh rov"
 echo "=========================================="

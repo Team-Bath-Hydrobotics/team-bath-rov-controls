@@ -1,18 +1,20 @@
 ## Connecting to the Raspberry Pi
 
-Plug the Raspberry Pi directly into your laptop via Ethernet, then run the setup script for your OS. This will configure a static IP for your machine (`10.0.0.1`), copy your SSH key to the Pi (`10.0.0.2`), and set up an `ssh pi` shortcut.
+Plug the Raspberry Pi directly into your laptop via Ethernet, then run the setup script for your OS. This will configure a static IP for your machine (`10.0.0.1`), copy your SSH key to the Pi (`10.0.0.2`), and set up an `ssh rov` shortcut.
 
 ### macOS
 Open Terminal in this repository folder and run:
 ```bash
+cd Laptop_Communication/Setup
 chmod +x configure_mac.sh
 ./configure_mac.sh
 ```
 
 ### Windows
 1. Right-click the **Start Menu** and select **Terminal (Admin)** or **PowerShell (Admin)**.
-2. Navigate to this repository folder and run:
+2. Navigate to the setup directory and run:
 ```powershell
+cd Laptop_Communication\Setup
 Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 .\configure_windows.ps1
 ```
@@ -20,7 +22,7 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 ### Connecting
 Once setup finishes, connect without a password using:
 ```bash
-ssh pi
+ssh rov
 ```
 *(Note: If multiple laptops are connected via a network switch at the same time, enter a unique IP like `10.0.0.3` when prompted instead of the default `10.0.0.1`.)*
 
@@ -38,6 +40,22 @@ Run the communications broker without internet access with:
 ```
 
 After deployment, the same command is available as `run-software`.
+
+### Starting the ROV software
+
+Start the laptop control server first:
+
+```bash
+cd Laptop_Communication
+python3 laptop_server.py
+```
+
+Then, in another terminal, connect to the Pi and start the communications broker:
+
+```bash
+ssh rov
+run-software
+```
 
 **Via Mac Terminal:**
 

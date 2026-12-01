@@ -13,9 +13,9 @@ class HardwareInputHandler(InputHandler):
         super().__init__(logger)
 
     def handle_input(self, control_vector: Sequence[float]) -> None:
-        """One control vector: 8 floats, in the order laptop_server.py packs them."""
+        """One control vector: 9 floats, in the order laptop_server.py packs them."""
 
-        print(control_vector)
+        print("Hardware Handler", control_vector)
 
     def close(self) -> None:
         """Called once when the broker stops."""

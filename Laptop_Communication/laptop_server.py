@@ -1,5 +1,5 @@
 """
-Controller -> 6x1 velocity vector -> Ethernet (TCP server)
+Controller -> 9-value ROV command -> Ethernet (TCP server)
 
 This version maps controls in a way that matches typical ROV pilot feedback:
 
@@ -8,14 +8,15 @@ This version maps controls in a way that matches typical ROV pilot feedback:
 - Separate control:          up/down                     -> linear Z
 - Separate control:          roll                        -> angular roll
 
-Vector order is kept as:
-    [X, Y, Z, RX, RY, RZ]
+Vector order is:
+    [X, Y, LT, RT, RX, RY, RZ, gripper, wrist]
 where:
-    X, Y, Z   = linear velocities (body frame) in [-1, 1]
+    X, Y      = linear velocities (body frame) in [-1, 1]
+    LT, RT    = independent trigger values in [-1, 1]
     RX, RY, RZ = angular velocities (roll, pitch, yaw) in [-1, 1]
 
 Packet format (per message):
-    [uint64 length][6 x float32 values]
+    [uint64 length][9 x float32 values]
 """
 
 import socket
@@ -37,8 +38,8 @@ with communication_path.open("r") as f:
 
 UPDATE_RATE_HZ = 50.0        # how often to send commands this is not hz its the value to divide by
 TELEMETRY_PRINT_INTERVAL_S = 0.05
-# Network packing: 8 float32 values
-VECTOR_STRUCT = struct.Struct("!8f")   # network byte order, 8 floats
+# Network packing: 9 float32 values
+VECTOR_STRUCT = struct.Struct("!9f")   # network byte order, 9 floats
 LENGTH_STRUCT = struct.Struct("!Q")    # uint64 length prefix
 
 EXPECTED_SENSOR_KEYS = read_expected_keys()  # set of expected keys in telemetry JSON packets
