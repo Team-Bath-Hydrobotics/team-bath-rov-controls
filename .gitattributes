@@ -1,0 +1,2 @@
+# Bash files are executed through WSL on Windows and must retain Unix line endings.
+*.sh text eol=lf

@@ -1,12 +1,10 @@
-[tool.poetry]
-name = "Software"
+[project]
+name = "software"
 version = "1.0.0"
 description = "Rov Jetson Nano Controls"
-authors = ["mbm60 <mbm60@bath.ac.uk>"]
-readme = "README.md"
-package-mode = false
-[tool.poetry.dependencies]
-python = ">=3.10,<4.0"
-pyserial = "^3.5"
-pygame-ce = "^2.5.7"
-python-dotenv = "^1.2.2"
+authors = [{ name = "mbm60", email = "mbm60@bath.ac.uk" }]
+requires-python = ">=3.9,<4.0"
+dependencies = [
+    "numpy>=1.26,<3",
+    "pyserial==3.5",
+]
