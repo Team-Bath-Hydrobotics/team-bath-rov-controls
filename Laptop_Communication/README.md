@@ -47,22 +47,22 @@ when fully pressed.
 
 ## Xbox controller mapping
 
-| Control | Packet channel | Value when activated |
-| --- | --- | --- |
-| Left stick, horizontal | `X` | Analog |
-| Left stick, vertical | `Y` | Analog |
-| Left trigger | `LT` | Analog |
-| Right trigger | `RT` | Analog |
-| Right stick, horizontal | `RX` / roll | Analog |
-| Right stick, vertical | `RY` / pitch | Analog |
-| LB | `RZ` / yaw | `+1` |
-| RB | `RZ` / yaw | `-1` |
-| D-pad up | `gripper` | `+1` (open) |
-| D-pad down | `gripper` | `-1` (close) |
-| D-pad right | `wrist` | `+1` (clockwise) |
-| D-pad left | `wrist` | `-1` (counter-clockwise) |
+| Control | Packet channel | Windows | macOS |
+| --- | --- | --- | --- |
+| Left stick, horizontal | `X` | Analog axis 0 | Analog axis 0 |
+| Left stick, vertical | `Y` | Analog axis 1 | Analog axis 1 |
+| Left trigger | `LT` | Analog axis 4 | Analog axis 4 |
+| Right trigger | `RT` | Analog axis 5 | Analog axis 5 |
+| Right stick, horizontal | `RX` / roll | Analog axis 2 | Analog axis 2 |
+| Right stick, vertical | `RY` / pitch | Analog axis 3 | Analog axis 3 |
+| LB | `RZ` / yaw | Button 4, `+1` | Button 9, `+1` |
+| RB | `RZ` / yaw | Button 5, `-1` | Button 10, `-1` |
+| D-pad up | `gripper` | Hat 0, `+1` | Button 11, `+1` (open) |
+| D-pad down | `gripper` | Hat 0, `-1` | Button 12, `-1` (close) |
+| D-pad right | `wrist` | Hat 0, `+1` | Button 14, `+1` (clockwise) |
+| D-pad left | `wrist` | Hat 0, `-1` | Button 13, `-1` (counter-clockwise) |
 
-The defaults target an Xbox controller through Pygame: axes `0`–`5`, LB/RB
-buttons `4`/`5`, and D-pad hat `0`. Controller drivers can expose different
-indices; adjust `AXIS`, `BUTTON_YAW_LEFT`, `BUTTON_YAW_RIGHT`, or `DPAD_HAT` in
-[`controller_processor.py`](controller_processor.py) if necessary.
+The server selects the mapping using the operating system. Different controller
+revisions and drivers can still expose different indices; update
+`WINDOWS_MAPPING` or `MACOS_MAPPING` in
+[`controller_processor.py`](controller_processor.py) if needed.
