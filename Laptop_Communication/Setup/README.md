@@ -51,12 +51,9 @@ After deployment, the same command is available as `run-software`.
 .\deploy_to_pi.ps1
 ```
 
-The Windows script requires [Windows Subsystem for Linux (WSL)](https://learn.microsoft.com/windows/wsl/install). In WSL, install the required tools once:
-
-```bash
-sudo apt update
-sudo apt install -y rsync curl tar openssh-client
-```
+The Windows script runs natively and does not require WSL. It needs the
+Windows OpenSSH Client, `curl.exe`, `tar.exe`, and `uv` on the laptop. Current
+Windows installations include the first three; install `uv` if it is missing.
 
 Both scripts delete remote project files that are absent locally. Pass `-NoDelete` to `deploy_to_pi.ps1`, or set `DEPLOY_DELETE=0 ./deploy_to_pi.sh`, to keep such files on the Pi.
 

@@ -87,40 +87,60 @@ if (Test-Path $ED25519_PUB) {
 }
 Write-Host ""
 
-# 5. Copy SSH public key to the Raspberry Pi (Windows equivalent of ssh-copy-id)
-Write-Host "Copying SSH key to $PI_USER@$PI_IP..."
-Write-Host "Enter the Raspberry Pi password when prompted:" -ForegroundColor Yellow
+# 5. Copy the SSH public key only when key-based login has not already been set up.
+# This avoids rerunning the remote key-copy command on every execution.
+Write-Host "Checking SSH key access to $PI_USER@$PI_IP..."
+ssh -o BatchMode=yes -o ConnectTimeout=10 "$PI_USER@$PI_IP" "true"
 
-$PUB_KEY_CONTENT = (Get-Content $KEY_PATH -Raw).Trim()
-$REMOTE_CMD = "mkdir -p ~/.ssh && chmod 700 ~/.ssh && grep -qxF '$PUB_KEY_CONTENT' ~/.ssh/authorized_keys 2>/dev/null || echo '$PUB_KEY_CONTENT' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"
+if ($LASTEXITCODE -eq 0) {
+    Write-Host "Existing SSH key authentication works; skipping key copy." -ForegroundColor Green
+} else {
+    Write-Host "Copying SSH key to $PI_USER@$PI_IP..."
+    Write-Host "Enter the Raspberry Pi password when prompted:" -ForegroundColor Yellow
 
-ssh "$PI_USER@$PI_IP" $REMOTE_CMD
+    $PUB_KEY_CONTENT = (Get-Content $KEY_PATH -Raw).Trim()
+    $REMOTE_CMD = "mkdir -p ~/.ssh && chmod 700 ~/.ssh && grep -qxF '$PUB_KEY_CONTENT' ~/.ssh/authorized_keys 2>/dev/null || echo '$PUB_KEY_CONTENT' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"
+
+    ssh -o ConnectTimeout=10 "$PI_USER@$PI_IP" $REMOTE_CMD
+    if ($LASTEXITCODE -ne 0) {
+        throw "Unable to install the SSH key on $PI_USER@$PI_IP. Verify the connection and password, then try again."
+    }
+}
 Write-Host ""
 
-# 6. Add 'ssh pi' shortcut and keepalive settings to ~/.ssh/config
-$CONFIG_FILE = "$SSH_DIR\config"
-if (-not (Test-Path $CONFIG_FILE)) {
-    New-Item -ItemType File -Path $CONFIG_FILE -Force | Out-Null
+# 6. Add or update the ROV SSH shortcut in ~/.ssh/config.
+$sshConfig = Join-Path $env:USERPROFILE ".ssh\config"
+$rovConfig = @"
+
+Host rov
+    HostName 10.0.0.2
+    User tbhy
+    IdentityFile ~/.ssh/id_ed25519
+    IdentitiesOnly yes
+"@
+
+$configText = if (Test-Path $sshConfig) {
+    [string](Get-Content -Raw $sshConfig)
+} else {
+    ""
 }
 
-$configContent = Get-Content $CONFIG_FILE -Raw -ErrorAction SilentlyContinue
-if ($configContent -notmatch "(?m)^Host\s+pi\s*$") {
-    $hostEntry = @"
+# A Host entry extends to the next Host line (or the end of the file). Check the
+# first matching entry because SSH uses the first value it finds for each option.
+$rovEntries = [regex]::Matches($configText, '(?ms)^Host\s+rov\s*$.*?(?=^Host\s+|\z)')
+$hasCorrectRov = $rovEntries.Count -gt 0 -and $rovEntries[0].Value -match '(?m)^\s*HostName\s+10\.0\.0\.2\s*$'
 
-Host pi
-    HostName $PI_IP
-    User $PI_USER
-    ServerAliveInterval 30
-    ServerAliveCountMax 3
-"@
-    Add-Content -Path $CONFIG_FILE -Value $hostEntry
-    Write-Host "Added 'Host pi' shortcut to ~/.ssh/config" -ForegroundColor Green
+if (-not $hasCorrectRov) {
+    # Remove existing rov entries so an earlier, incorrect HostName cannot take precedence.
+    $updatedConfig = [regex]::Replace($configText, '(?ms)^Host\s+rov\s*$.*?(?=^Host\s+|\z)', '')
+    Set-Content -LiteralPath $sshConfig -Value ($updatedConfig.TrimEnd() + $rovConfig)
+    Write-Host "Added SSH alias: ssh rov" -ForegroundColor Green
 } else {
-    Write-Host "'Host pi' already exists in ~/.ssh/config (skipping)"
+    Write-Host "SSH alias 'rov' already points to 10.0.0.2."
 }
 
 Write-Host ""
 Write-Host "==========================================" -ForegroundColor Cyan
 Write-Host "Setup complete! You can now connect using:" -ForegroundColor Cyan
-Write-Host "  ssh pi" -ForegroundColor Green
+Write-Host "  ssh rov" -ForegroundColor Green
 Write-Host "==========================================" -ForegroundColor Cyan
