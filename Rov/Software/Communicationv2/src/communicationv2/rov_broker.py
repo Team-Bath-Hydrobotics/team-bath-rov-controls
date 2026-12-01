@@ -18,7 +18,6 @@ VECTOR_STRUCT = struct.Struct("!9f")
 # what its TelemetryReceiver reads (the packet simulator sends the same)
 TELEMETRY_LENGTH_STRUCT = struct.Struct("Q")
 TELEMETRY_RATE_HZ = 20.0  # same rate as the packet simulator
-MAX_RECONNECT_DELAY_S = 20.0
 INPUT_ERROR_LOG_INTERVAL_S = 5.0
 class RovBroker:
     """
@@ -120,18 +119,17 @@ class RovBroker:
 
     def _laptop_loop(self, stop_event):
         """The only code that connects to the laptop server or reads from it."""
-        delay = self.reconnect_delay
         while not stop_event.is_set():
             self.logger.info(f"Connecting to laptop at {self.host}:{self.port}...")
             try:
                 sock = socket.create_connection((self.host, self.port), timeout=5.0)
             except OSError as e:
-                self.logger.warning(f"Connection failed: {e}, retrying in {delay:.1f}s")
-                stop_event.wait(delay)
-                delay = min(delay * 2, MAX_RECONNECT_DELAY_S)
+                self.logger.warning(
+                    f"Connection failed: {e}, retrying in {self.reconnect_delay:.1f}s"
+                )
+                stop_event.wait(self.reconnect_delay)
                 continue
 
-            delay = self.reconnect_delay
             sock.settimeout(1.0)
             self.logger.info("Connected to laptop")
             try:
