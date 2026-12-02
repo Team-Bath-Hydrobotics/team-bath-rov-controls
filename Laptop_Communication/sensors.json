@@ -1,0 +1,7 @@
+{"sensors":["ts",
+            "temp1_c", "temp2_c", "temp3_c", 
+            "icm_ax_g", "icm_ay_g", "icm_az_g",
+            "icm_gx_dps", "icm_gy_dps", "icm_gz_dps",
+            "bno_qw", "bno_qx", "bno_qy", "bno_qz",
+            "bno_ax_ms2", "bno_ay_ms2", "bno_az_ms2",
+            "pressure_mbar", "depth_m"]}
