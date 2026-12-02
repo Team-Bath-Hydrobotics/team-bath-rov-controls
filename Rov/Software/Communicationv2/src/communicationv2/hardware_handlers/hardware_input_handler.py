@@ -12,10 +12,22 @@ from ..handler_base_classes.input_handler import InputHandler
 
 
 SERIAL_RECONNECT_DELAY_S = 5.0
+SERIAL_BY_ID_DIR = Path("/dev/serial/by-id")
+ESP32_DEVICE_GLOB = "usb-Arduino_Nano_ESP32_*"
 
 
 def _clamp(value: float) -> float:
     return max(-1.0, min(1.0, value))
+
+
+def discover_esp32_devices(serial_by_id_dir: Path = SERIAL_BY_ID_DIR) -> list[Path]:
+    """Return connected Arduino Nano ESP32 serial links, sorted by name."""
+    if not serial_by_id_dir.is_dir():
+        return []
+    return sorted(
+        (device for device in serial_by_id_dir.glob(ESP32_DEVICE_GLOB) if device.exists()),
+        key=lambda device: device.name,
+    )
 
 
 def to_firmware_vector(control_vector: Sequence[float]) -> tuple[float, ...]:
@@ -68,13 +80,16 @@ class HardwareInputHandler(InputHandler):
         with config_path.open("r") as config_file:
             serial_config = json.load(config_file)["serial"]
 
-        self.serial_device = serial_config["device"]
+        self.configured_serial_device = serial_config.get("device")
         self.baud_rate = serial_config["baud_rate"]
         self._serial = None
         self._next_connect_attempt = 0.0
 
     def handle_input(self, control_vector: Sequence[float]) -> None:
         """Translate and forward one laptop control command to the ESP32."""
+
+        print(control_vector)
+
         firmware_vector = to_firmware_vector(control_vector)
         connection = self._ensure_serial()
         if connection is None:
@@ -94,15 +109,19 @@ class HardwareInputHandler(InputHandler):
             return None
 
         self._next_connect_attempt = time.monotonic() + SERIAL_RECONNECT_DELAY_S
+        serial_device = self._resolve_serial_device()
+        if serial_device is None:
+            return None
+
         try:
             self._serial = serial.Serial(
-                self.serial_device,
+                serial_device,
                 self.baud_rate,
                 timeout=1,
                 write_timeout=0.1,
             )
             self.logger.info(
-                f"Connected to ESP32 thruster controller at {self.serial_device} "
+                f"Connected to ESP32 thruster controller at {serial_device} "
                 f"({self.baud_rate} baud)"
             )
             return self._serial
@@ -113,6 +132,39 @@ class HardwareInputHandler(InputHandler):
             )
             self._serial = None
             return None
+
+    def _resolve_serial_device(self) -> str | None:
+        """Use the configured link or safely recover after USB re-enumeration."""
+        if self.configured_serial_device and Path(self.configured_serial_device).exists():
+            return self.configured_serial_device
+
+        devices = discover_esp32_devices()
+        if len(devices) == 1:
+            device = str(devices[0])
+            if self.configured_serial_device:
+                self.logger.info(
+                    f"Configured ESP32 serial device {self.configured_serial_device} is unavailable; "
+                    f"using discovered device {device}"
+                )
+            else:
+                self.logger.info(f"Using discovered ESP32 serial device {device}")
+            return device
+
+        if not devices:
+            expected = self.configured_serial_device or f"{SERIAL_BY_ID_DIR}/{ESP32_DEVICE_GLOB}"
+            self.logger.warning(
+                f"No ESP32 serial device is available (expected {expected}); "
+                f"retrying in {SERIAL_RECONNECT_DELAY_S:.0f}s"
+            )
+            return None
+
+        self.logger.warning(
+            "Multiple Arduino Nano ESP32 serial devices are connected: "
+            f"{', '.join(str(device) for device in devices)}. Set serial.device in communication.json "
+            "to the intended device; retrying in "
+            f"{SERIAL_RECONNECT_DELAY_S:.0f}s"
+        )
+        return None
 
     def _close_serial(self) -> None:
         if self._serial is not None:

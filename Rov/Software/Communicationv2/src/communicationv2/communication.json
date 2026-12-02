@@ -5,7 +5,7 @@
     "client_reconnect_delay": 5
   },
   "serial": {
-    "device": "/dev/serial/by-id/usb-Arduino_Nano_ESP32_E8F60ABF4CA4-if01",
+    "device": null,
     "baud_rate": 115200
   },
   "telemetry_processor": {

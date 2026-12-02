@@ -21,7 +21,32 @@ require_command() {
     command -v "$1" >/dev/null 2>&1 || fail "'$1' is required. $2"
 }
 
-for command in ssh rsync curl tar; do
+ensure_arduino_cli() {
+    if command -v arduino-cli >/dev/null 2>&1; then
+        return
+    fi
+
+    # Arduino's installer places the binary in a user-owned directory, so no
+    # administrator access is required on macOS or WSL.
+    local arduino_cli_bin_dir="$HOME/.local/bin"
+    echo "Installing Arduino CLI on this computer..."
+    mkdir -p "$arduino_cli_bin_dir"
+    curl --fail --location --silent --show-error \
+        https://raw.githubusercontent.com/arduino/arduino-cli/master/install.sh \
+        | BINDIR="$arduino_cli_bin_dir" sh
+    export PATH="$arduino_cli_bin_dir:$PATH"
+    require_command arduino-cli "The Arduino CLI installer completed, but arduino-cli is not on PATH. Restart your terminal and try again."
+}
+
+ensure_esp32_build_dependencies() {
+    ensure_arduino_cli
+    echo "Ensuring the Arduino ESP32 core and ESP32Servo library are installed..."
+    arduino-cli core update-index
+    arduino-cli core install arduino:esp32
+    arduino-cli lib install ESP32Servo
+}
+
+for command in ssh rsync curl tar python3; do
     require_command "$command" "Install it and try again."
 done
 
@@ -39,6 +64,10 @@ if ! command -v uv >/dev/null 2>&1; then
     export PATH="$HOME/.local/bin:$PATH"
 fi
 require_command uv "The uv installer completed, but uv is not on PATH. Restart your terminal and try again."
+
+# This is deliberately done on the connected laptop: the Pi only receives the
+# compiled images and can flash them without Arduino CLI or internet access.
+ensure_esp32_build_dependencies
 
 echo "Checking the Pi's architecture and Python version..."
 PI_ARCH=$(ssh "$PI_TARGET" 'uname -m')
@@ -67,6 +96,13 @@ cleanup() {
     rm -rf "$STAGE_DIR"
 }
 trap cleanup EXIT
+
+ESP32_SKETCH="$SOFTWARE_DIR/Thrusters/thruster_hydrorobotics_pid/thruster_hydrorobotics_pid.ino"
+ESP32_FIRMWARE_DIR="$STAGE_DIR/esp32-firmware"
+echo "Preparing offline ESP32 firmware bundle..."
+python3 "$SCRIPT_DIR/prepare_esp_firmware.py" \
+    --sketch "$ESP32_SKETCH" \
+    --output "$ESP32_FIRMWARE_DIR"
 
 REQUIREMENTS_FILE="$STAGE_DIR/requirements.txt"
 COMMUNICATION_REQUIREMENTS_FILE="$STAGE_DIR/communicationv2-requirements.txt"
@@ -144,13 +180,20 @@ cp -a "$bundle/site-packages/." "$site_packages/"
 # Installing the locally built wheel in the virtual environment creates the
 # `communicationv2` console command with the Pi virtualenv's Python shebang.
 "$HOME/.local/bin/uv" pip install --python "$software/.venv/bin/python" --no-deps "$bundle/wheels"/*.whl
+rm -rf "$software/.esp32-firmware"
+mv "$bundle/esp32-firmware" "$software/.esp32-firmware"
 ln -sfn "$software/.venv/bin/communicationv2" "$HOME/.local/bin/run-software"
 alias_line="alias run-software=\"$software/.venv/bin/communicationv2\""
 if ! grep -Fqx "$alias_line" "$HOME/.bashrc" 2>/dev/null; then
     printf '\n%s\n' "$alias_line" >> "$HOME/.bashrc"
 fi
+cat > "$HOME/.local/bin/flash-esp" <<EOF
+#!/bin/sh
+exec "$software/.venv/bin/flash-esp" --firmware-dir "$software/.esp32-firmware" "\$@"
+EOF
+chmod 755 "$HOME/.local/bin/flash-esp"
 
-"$software/.venv/bin/python" -c 'import communicationv2, common, numpy, serial; print("Offline dependencies installed successfully")'
+"$software/.venv/bin/python" -c 'import communicationv2, common, esptool, numpy, serial; print("Offline dependencies installed successfully")'
 "$software/.venv/bin/python" -c 'import gi; print("PyGObject is available")' || {
     echo "PyGObject is unavailable. Run ./provision_pi_camera.sh from the laptop, then deploy again." >&2
     exit 1
@@ -164,3 +207,4 @@ echo "Pi uv: ~/.local/bin/uv"
 echo "Control environment: ~/$PI_REMOTE_DIR/.venv"
 echo "Communications broker: ~/$PI_REMOTE_DIR/.venv/bin/communicationv2"
 echo "Shortcut: run-software"
+echo "ESP32 flasher: flash-esp"

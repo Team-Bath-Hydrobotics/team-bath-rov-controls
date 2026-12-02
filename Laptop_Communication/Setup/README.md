@@ -57,6 +57,41 @@ ssh rov
 run-software
 ```
 
+### Flashing the ESP32 thruster controller
+
+The deployment scripts compile the default thruster sketch
+(`Thrusters/thruster_hydrorobotics_pid/thruster_hydrorobotics_pid.ino`) on the
+laptop and transfer the resulting flash images to the Pi. `flash-esp` on the
+Pi then uses its bundled `esptool` dependency to flash the USB-connected ESP32;
+the Pi does not need internet access or Arduino CLI.
+
+On its first run, the deployment script installs Arduino CLI on the laptop
+(using the Arduino installer on macOS/WSL or `winget` on Windows), then installs
+the `arduino:esp32` board core and `ESP32Servo` library. This step needs laptop
+internet access; it does not require internet access on the Pi.
+
+Stop `run-software` first so it releases the ESP32 serial port, then run:
+
+```bash
+flash-esp
+```
+
+The command asks for confirmation before writing flash. Use `flash-esp --dry-run`
+to display the `esptool` command without flashing. The deployment build defaults
+to `arduino:esp32:nano_nora`; override it with `ESP32_FQBN=<fqbn>` when running
+the deployment script for a different board.
+
+`flash-esp` uses the configured ESP32 serial link when it is present. If it is
+not, it discovers links in `/dev/serial/by-id`: it uses a single connected
+device automatically, or lists multiple devices and asks which one to flash.
+Pass `--port /dev/serial/by-id/<device>` to select a device explicitly.
+
+The communications broker uses the same automatic discovery for Arduino Nano
+ESP32 devices. It resumes after an ESP32 USB re-enumeration when exactly one is
+connected. If several are connected, set `serial.device` in
+`Rov/Software/Communicationv2/src/communicationv2/communication.json` to the
+intended `/dev/serial/by-id/...` link.
+
 **Via Mac Terminal:**
 
 ```bash
@@ -70,8 +105,10 @@ run-software
 ```
 
 The Windows script runs natively and does not require WSL. It needs the
-Windows OpenSSH Client, `curl.exe`, `tar.exe`, and `uv` on the laptop. Current
-Windows installations include the first three; install `uv` if it is missing.
+Windows OpenSSH Client, `curl.exe`, `tar.exe`, `uv`, and Python on the laptop.
+Current Windows installations include the first three; install `uv` and Python
+if they are missing. The script installs Arduino CLI through `winget` when
+needed.
 
 Both scripts delete remote project files that are absent locally. Pass `-NoDelete` to `deploy_to_pi.ps1`, or set `DEPLOY_DELETE=0 ./deploy_to_pi.sh`, to keep such files on the Pi.
 

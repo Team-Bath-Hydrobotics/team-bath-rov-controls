@@ -22,6 +22,35 @@ function Require-Command {
     return $command.Source
 }
 
+function Ensure-ArduinoCli {
+    $command = Get-Command "arduino-cli.exe" -ErrorAction SilentlyContinue
+    if ($command) { return $command.Source }
+
+    $winget = Get-Command "winget.exe" -ErrorAction SilentlyContinue
+    if (-not $winget) {
+        throw "Arduino CLI is required to compile the ESP32 firmware. Install it from https://arduino.github.io/arduino-cli/latest/installation/ and run this script again."
+    }
+
+    Write-Host "Installing Arduino CLI on this computer..." -ForegroundColor Cyan
+    & $winget.Source install --id ArduinoSA.CLI --exact --silent --accept-package-agreements --accept-source-agreements | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw "winget could not install Arduino CLI (exit code $LASTEXITCODE)." }
+
+    # winget may update the user PATH after this PowerShell process has started.
+    # Check its normal link location as well as PATH before reporting an error.
+    $command = Get-Command "arduino-cli.exe" -ErrorAction SilentlyContinue
+    if ($command) { return $command.Source }
+    $wingetLink = Join-Path $env:LOCALAPPDATA "Microsoft\WinGet\Links\arduino-cli.exe"
+    if (Test-Path -LiteralPath $wingetLink -PathType Leaf) { return $wingetLink }
+
+    throw "Arduino CLI was installed, but this PowerShell session cannot find arduino-cli.exe. Open a new PowerShell window and run the script again."
+}
+
+function Invoke-ArduinoCli {
+    param([string[]]$Arguments)
+    & $script:ArduinoCliCommand @Arguments
+    if ($LASTEXITCODE -ne 0) { throw "Arduino CLI failed with exit code $LASTEXITCODE." }
+}
+
 function Invoke-Uv {
     param([string[]]$Arguments)
     & $script:UvCommand @Arguments
@@ -49,6 +78,15 @@ $scpCommand = Require-Command "scp.exe" "Install the Windows OpenSSH Client opti
 $script:TarCommand = Require-Command "tar.exe" "Install a tar implementation and try again."
 $curlCommand = Require-Command "curl.exe" "Install curl and try again."
 $script:UvCommand = Require-Command "uv.exe" "Install uv from https://docs.astral.sh/uv/getting-started/installation/ and try again."
+$script:ArduinoCliCommand = Ensure-ArduinoCli
+$localPythonCommand = Require-Command "python.exe" "Install Python 3 on this laptop and try again."
+
+# The laptop has internet access and prepares the compiled images. The Pi only
+# receives those images and uses esptool to flash them offline.
+Write-Host "Ensuring the Arduino ESP32 core and ESP32Servo library are installed..." -ForegroundColor Cyan
+Invoke-ArduinoCli @("core", "update-index")
+Invoke-ArduinoCli @("core", "install", "arduino:esp32")
+Invoke-ArduinoCli @("lib", "install", "ESP32Servo")
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "../..")).Path
 $softwareDir = Join-Path $repoRoot "Rov\Software"
@@ -89,6 +127,13 @@ $deleteValue = if ($NoDelete) { "0" } else { "1" }
 
 try {
     New-Item -ItemType Directory -Path $stageDir | Out-Null
+    $esp32Sketch = Join-Path $softwareDir "Thrusters\thruster_hydrorobotics_pid\thruster_hydrorobotics_pid.ino"
+    $esp32FirmwareDir = Join-Path $stageDir "esp32-firmware"
+    $prepareFirmwareScript = Join-Path $PSScriptRoot "prepare_esp_firmware.py"
+    Write-Host "Preparing offline ESP32 firmware bundle..." -ForegroundColor Cyan
+    & $localPythonCommand $prepareFirmwareScript "--sketch" $esp32Sketch "--output" $esp32FirmwareDir "--arduino-cli" $script:ArduinoCliCommand
+    if ($LASTEXITCODE -ne 0) { throw "Could not compile the ESP32 thruster firmware." }
+
     $requirementsFile = Join-Path $stageDir "requirements.txt"
     $communicationRequirementsFile = Join-Path $stageDir "communicationv2-requirements.txt"
     Invoke-Uv @("export", "--directory", $softwareDir, "--locked", "--format", "requirements-txt", "--no-hashes", "--output-file", $requirementsFile)
@@ -154,12 +199,19 @@ rm -rf -- "$software/.venv"
 site_packages=$("$software/.venv/bin/python" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')
 cp -a "$bundle/site-packages/." "$site_packages/"
 "$HOME/.local/bin/uv" pip install --python "$software/.venv/bin/python" --no-deps "$bundle/wheels"/*.whl
+rm -rf "$software/.esp32-firmware"
+mv "$bundle/esp32-firmware" "$software/.esp32-firmware"
 ln -sfn "$software/.venv/bin/communicationv2" "$HOME/.local/bin/run-software"
 alias_line="alias run-software=\"$software/.venv/bin/communicationv2\""
 if ! grep -Fqx "$alias_line" "$HOME/.bashrc" 2>/dev/null; then
     printf '\n%s\n' "$alias_line" >> "$HOME/.bashrc"
 fi
-"$software/.venv/bin/python" -c 'import communicationv2, common, numpy, serial; print("Offline dependencies installed successfully")'
+cat > "$HOME/.local/bin/flash-esp" <<EOF
+#!/bin/sh
+exec "$software/.venv/bin/flash-esp" --firmware-dir "$software/.esp32-firmware" "\$@"
+EOF
+chmod 755 "$HOME/.local/bin/flash-esp"
+"$software/.venv/bin/python" -c 'import communicationv2, common, esptool, numpy, serial; print("Offline dependencies installed successfully")'
 "$software/.venv/bin/python" -c 'import gi; print("PyGObject is available")' || {
     echo "PyGObject is unavailable. Run ./provision_pi_camera.sh from the laptop, then deploy again." >&2
     exit 1
@@ -181,6 +233,7 @@ fi
     Write-Host "Control environment: ~/$PiRemoteDirectory/.venv"
     Write-Host "Communications broker: ~/$PiRemoteDirectory/.venv/bin/communicationv2"
     Write-Host "Shortcut: run-software"
+    Write-Host "ESP32 flasher: flash-esp"
 } finally {
     if (Test-Path -LiteralPath $stageDir) { Remove-Item -LiteralPath $stageDir -Recurse -Force }
     if (Test-Path -LiteralPath $remoteScriptPath) { Remove-Item -LiteralPath $remoteScriptPath -Force }
