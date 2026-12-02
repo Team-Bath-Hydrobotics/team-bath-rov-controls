@@ -1,22 +1,12 @@
 """
-Controller -> 9-value ROV command -> Ethernet (TCP server)
-
-This version maps controls in a way that matches typical ROV pilot feedback:
-
-- Joystick 1 (left stick):  left/right + forward/back   -> linear X/Y
-- Joystick 2 (right stick): pitch + yaw                 -> angular pitch/yaw
-- Separate control:          up/down                     -> linear Z
-- Separate control:          roll                        -> angular roll
+Controller -> 14-value raw control command -> Ethernet (TCP server)
 
 Vector order is:
-    [X, Y, LT, RT, RX, RY, RZ, gripper, wrist]
-where:
-    X, Y      = linear velocities (body frame) in [-1, 1]
-    LT, RT    = independent trigger values in [-1, 1]
-    RX, RY, RZ = angular velocities (roll, pitch, yaw) in [-1, 1]
+    [left-X, left-Y, right-X, right-Y, LT, RT, LB, RB,
+     dpad-X, dpad-Y, A, B, X, Y]
 
 Packet format (per message):
-    [uint64 length][9 x float32 values]
+    [uint64 length][14 x float32 values]
 """
 
 import socket
@@ -38,8 +28,8 @@ with communication_path.open("r") as f:
 
 UPDATE_RATE_HZ = 50.0        # how often to send commands this is not hz its the value to divide by
 TELEMETRY_PRINT_INTERVAL_S = 0.05
-# Network packing: 9 float32 values
-VECTOR_STRUCT = struct.Struct("!9f")   # network byte order, 9 floats
+# Network packing: 14 float32 values
+VECTOR_STRUCT = struct.Struct("!14f")  # network byte order, 14 floats
 LENGTH_STRUCT = struct.Struct("!Q")    # uint64 length prefix
 
 EXPECTED_SENSOR_KEYS = read_expected_keys()  # set of expected keys in telemetry JSON packets
@@ -143,6 +133,8 @@ def send_control(
             time.sleep(next_send - now)
         next_send += interval
         vector = controller_processor.read_full_command()
+
+        print(vector)
 
         if is_debug:
             _dbg_counter += 1

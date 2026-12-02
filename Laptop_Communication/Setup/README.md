@@ -85,6 +85,9 @@ the deployment script for a different board.
 not, it discovers links in `/dev/serial/by-id`: it uses a single connected
 device automatically, or lists multiple devices and asks which one to flash.
 Pass `--port /dev/serial/by-id/<device>` to select a device explicitly.
+When the Nano ESP32 switches from its Arduino USB interface to its USB-JTAG
+bootloader interface during flashing, `flash-esp` waits for that interface and
+retries automatically once.
 
 The communications broker uses the same automatic discovery for Arduino Nano
 ESP32 devices. It resumes after an ESP32 USB re-enumeration when exactly one is

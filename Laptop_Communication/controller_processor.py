@@ -16,22 +16,26 @@ DEADZONE = 0.05              # ignore very small stick movements
 WINDOWS_MAPPING = {
     "axes": {"LX": 0, "LY": 1, "RX": 2, "RY": 3, "LT": 4, "RT": 5},
     "trigger_source": "axes",
-    "yaw_buttons": (4, 5),  # LB, RB
+    "bumpers": (4, 5),  # LB, RB
     "dpad_source": "hat",
     "dpad_hat": 0,
+    "face_buttons": (0, 1, 2, 3),  # A, B, X, Y
 }
 
 MACOS_MAPPING = {
-    "axes": {"LX": 0, "LY": 1, "RX": 2, "RY": 3, "LT": 4, "RT": 5},
+    # Xbox controller as exposed by the macOS SDL backend:
+    # left stick 0/1, LT 2, right stick 3/4, RT 5.
+    "axes": {"LX": 0, "LY": 1, "LT": 2, "RX": 3, "RY": 4, "RT": 5},
     "trigger_source": "axes",
-    "yaw_buttons": (9, 10),  # LB, RB
+    "bumpers": (11, 14),  # LB, RB
     "dpad_source": "buttons",
     "dpad_buttons": {
-        "open": 11,
-        "close": 12,
-        "ccw": 13,
-        "cw": 14,
+        "open": 10,
+        "close": 7,
+        "ccw": 8,
+        "cw": 9,
     },
+    "face_buttons": (0, 1, 5, 6),  # A, B, X, Y
 }
 
 
@@ -97,17 +101,17 @@ class ControllerProcessor:
             self.apply_deadzone(right, DEADZONE),
         )
 
-    def read_yaw(self) -> float:
-        """Returns yaw command RZ in [-1, 1]."""
-        left_button, right_button = self.mapping["yaw_buttons"]
-        left = self.get_button_safe(self.js, left_button)
-        right = self.get_button_safe(self.js, right_button)
-        y = (right - left) * YAW_BUTTON_VALUE
-        return self.inv(float(y), INVERT["YAW"])
+    def read_bumpers(self) -> tuple[float, float]:
+        """Return separate left and right bumper states."""
+        left_button, right_button = self.mapping["bumpers"]
+        return (
+            float(self.get_button_safe(self.js, left_button)),
+            float(self.get_button_safe(self.js, right_button)),
+        )
 
     def read_velocity_vector(self) -> list[float]:
         """
-        Read current joystick state and map to [X, Y, RX, RY, RZ] in [-1, 1].
+        Read both sticks as [left-X, left-Y, right-X, right-Y].
         """
         pygame.event.pump()   # process internal events so axes update
         axes = self.mapping["axes"]
@@ -121,45 +125,50 @@ class ControllerProcessor:
         # Angular:
         roll = self.apply_deadzone(self.get_axis_safe(self.js, axes["RX"]), DEADZONE)   # right stick X
         pitch = self.apply_deadzone(self.get_axis_safe(self.js, axes["RY"]), DEADZONE) # right stick Y
-        yaw = self.read_yaw()
-
         pitch = self.inv(pitch, INVERT["PITCH"])
         roll = self.inv(roll, INVERT["ROLL"])
 
-        # [X, Y, RX, RY, RZ] = [strafe, forward, roll, pitch, yaw]
-        return [x, y, roll, pitch, yaw]
+        return [x, y, roll, pitch]
     
-    def read_gripper(self) -> tuple[float, float]:
-        """
-        Returns (grip, wrist) in [-1, 1]
-        grip:  +1 open, -1 close
-        wrist: +1 ClockWise,    -1 CounterClockWise
-        """
-
+    def read_dpad(self) -> tuple[float, float]:
+        """Return raw D-pad X/Y values in [-1, 1]."""
         if self.mapping["dpad_source"] == "hat":
             dpad_x, dpad_y = self.get_hat_safe(self.js, self.mapping["dpad_hat"])
-            grip = float(dpad_y)  # up=open (+1), down=close (-1)
-            wrist = float(dpad_x)  # right=CW (+1), left=CCW (-1)
+            return float(dpad_x), float(dpad_y)
         else:
             buttons = self.mapping["dpad_buttons"]
-            grip = float(
-                self.get_button_safe(self.js, buttons["open"])
-                - self.get_button_safe(self.js, buttons["close"])
-            )
-            wrist = float(
+            dpad_x = float(
                 self.get_button_safe(self.js, buttons["cw"])
                 - self.get_button_safe(self.js, buttons["ccw"])
             )
+            dpad_y = float(
+                self.get_button_safe(self.js, buttons["open"])
+                - self.get_button_safe(self.js, buttons["close"])
+            )
+            return dpad_x, dpad_y
 
-        return grip, wrist
+    def read_face_buttons(self) -> tuple[float, float, float, float]:
+        """Return the raw A, B, X, and Y face-button states."""
+        return tuple(float(self.get_button_safe(self.js, button)) for button in self.mapping["face_buttons"])
 
     def read_full_command(self) -> list[float]:
-        base = self.read_velocity_vector()  # [X, Y, RX, RY, RZ]
+        sticks = self.read_velocity_vector()
         left_trigger, right_trigger = self.read_triggers()
-        grip, wrist = self.read_gripper()
+        left_bumper, right_bumper = self.read_bumpers()
+        dpad_x, dpad_y = self.read_dpad()
+        face_buttons = self.read_face_buttons()
 
-        # [X, Y, LT, RT, RX, RY, RZ, grip, wrist]
-        return base[:2] + [left_trigger, right_trigger] + base[2:] + [grip, wrist]
+        # [left-X, left-Y, right-X, right-Y, LT, RT, LB, RB,
+        #  dpad-X, dpad-Y, A, B, X, Y]
+        return sticks + [
+            left_trigger,
+            right_trigger,
+            left_bumper,
+            right_bumper,
+            dpad_x,
+            dpad_y,
+            *face_buttons,
+        ]
     
     def apply_deadzone(self, value: float, dz: float) -> float:
         """Zero small values to remove noise."""

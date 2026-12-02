@@ -31,10 +31,10 @@ def discover_esp32_devices(serial_by_id_dir: Path = SERIAL_BY_ID_DIR) -> list[Pa
 
 
 def to_firmware_vector(control_vector: Sequence[float]) -> tuple[float, ...]:
-    """Map the laptop's 9-value command to the ESP32's 8-value protocol.
+    """Map the laptop's 14-value raw control packet to the ESP32 protocol.
 
-    Laptop: [X, Y, LT, RT, right-stick-X, right-stick-Y, LB/RB, D-pad-Y, D-pad-X]
-    ESP32:  [X, Y, Z,  roll,          pitch,         yaw,   gripper, wrist]
+    Laptop: [LX, LY, RX, RY, LT, RT, LB, RB, dpad-X, dpad-Y, A, B, X, Y]
+    ESP32:  [X,  Y,  Z,  roll,   pitch, yaw, gripper, wrist]
 
     This mapping deliberately lives at the hardware seam, rather than in the
     laptop controller reader:
@@ -45,24 +45,40 @@ def to_firmware_vector(control_vector: Sequence[float]) -> tuple[float, ...]:
     - LT/RT -> gripper open/close
     - LB/RB -> wrist rotation
 
-    The current control layout has no vertical-thrust control, so Z is zero.
+    - A/B -> vertical Z thrust (A up, B down)
+
     D-pad up/down is intentionally unused by the current hardware mapping.
     """
-    if len(control_vector) != 9:
-        raise ValueError(f"expected 9 laptop control values, got {len(control_vector)}")
+    if len(control_vector) != 14:
+        raise ValueError(f"expected 14 laptop control values, got {len(control_vector)}")
 
     values = tuple(float(value) for value in control_vector)
     if not all(math.isfinite(value) for value in values):
         raise ValueError("control vector contains a non-finite value")
 
-    x, y, left_trigger, right_trigger, right_stick_x, right_stick_y, bumpers, _, dpad_x = values
+    (
+        x,
+        y,
+        right_stick_x,
+        right_stick_y,
+        left_trigger,
+        right_trigger,
+        left_bumper,
+        right_bumper,
+        dpad_x,
+        _dpad_y,
+        a_button,
+        b_button,
+        _x_button,
+        _y_button,
+    ) = values
 
-    z = 0.0
+    z = a_button - b_button
     roll = dpad_x
     pitch = right_stick_y
     yaw = right_stick_x
     gripper = right_trigger - left_trigger
-    wrist = bumpers
+    wrist = right_bumper - left_bumper
     return tuple(_clamp(value) for value in (x, y, z, roll, pitch, yaw, gripper, wrist))
 
 
@@ -88,16 +104,17 @@ class HardwareInputHandler(InputHandler):
     def handle_input(self, control_vector: Sequence[float]) -> None:
         """Translate and forward one laptop control command to the ESP32."""
 
-        print(control_vector)
-
+        print(control_vector, flush=True)
         firmware_vector = to_firmware_vector(control_vector)
+        print(f"ESP32 vector: {firmware_vector}", flush=True)
         connection = self._ensure_serial()
         if connection is None:
             return
 
         message = ",".join(f"{value:.3f}" for value in firmware_vector) + "\n"
         try:
-            connection.write(message.encode("ascii"))
+            bytes_written = connection.write(message.encode("ascii"))
+            print(f"ESP32 bytes written: {bytes_written}/{len(message)}", flush=True)
         except (OSError, serial.SerialException) as error:
             self.logger.warning(f"ESP32 serial write failed: {error}")
             self._close_serial()
