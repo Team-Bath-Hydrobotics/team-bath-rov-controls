@@ -11,9 +11,10 @@ from .handler_base_classes.input_handler import InputHandler
 from .handler_base_classes.sensor_handler import SensorHandler
 from .handler_base_classes.video_handler import VideoHandler
 
-# Control input from laptop_server.py: X, Y, LT, RT, RX, RY, RZ, gripper, wrist
+# Control input from laptop_server.py: LX, LY, RX, RY, LT, RT, LB, RB,
+# D-pad X/Y, A, B, X, Y.
 LENGTH_STRUCT = struct.Struct("!Q")
-VECTOR_STRUCT = struct.Struct("!9f")
+VECTOR_STRUCT = struct.Struct("!14f")
 # Telemetry to the telemetry processor: 8-byte length + pickled ROVData, which is
 # what its TelemetryReceiver reads (the packet simulator sends the same)
 TELEMETRY_LENGTH_STRUCT = struct.Struct("Q")

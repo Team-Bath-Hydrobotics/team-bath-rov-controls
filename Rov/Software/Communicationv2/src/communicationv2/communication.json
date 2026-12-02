@@ -4,6 +4,10 @@
     "port": 5005,
     "client_reconnect_delay": 5
   },
+  "serial": {
+    "device": null,
+    "baud_rate": 115200
+  },
   "telemetry_processor": {
     "host": "0.0.0.0",
     "port": 52525
