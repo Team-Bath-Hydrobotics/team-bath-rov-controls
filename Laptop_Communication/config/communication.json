@@ -3,5 +3,5 @@
     "host": "10.0.0.1",
     "port": 5005
   },
-  "debug": false
+  "debug": true
 }

@@ -1,5 +1,6 @@
 import ctypes
 import sys
+from typing import Optional
 import pygame
 
 DEADZONE = 0.05              # ignore very small stick movements
@@ -9,27 +10,34 @@ DEADZONE = 0.05              # ignore very small stick movements
 # Pygame axis indices vary by controller/OS. Use the startup printout
 # to see how many axes/buttons you have, then adjust these indices.
 #
-# Xbox controller defaults (Pygame on Windows):
-#   Left stick:   LX=0, LY=1
-#   Right stick:  RX=2, RY=3
-#   Triggers:     LT=4, RT=5
-#   Bumpers:      LB=4, RB=5
-#   D-pad:        hat 0
-#
-AXIS = {
-    "LX": 0,   # left stick horizontal  (strafe left/right)  -> X
-    "LY": 1,   # left stick vertical    (forward/back)       -> Y
-
-    "RX": 2,   # right stick horizontal (roll)                -> RX
-    "RY": 3,   # right stick vertical   (pitch)              -> RY
-
-    "LT_AXIS": 4,
-    "RT_AXIS": 5,
+# Xbox controllers are exposed differently by Pygame's SDL backend on macOS
+# and Windows. Keep the platform differences in one place rather than making
+# callers know whether a control is an axis, button, or hat.
+WINDOWS_MAPPING = {
+    "axes": {"LX": 0, "LY": 1, "RX": 2, "RY": 3, "LT": 4, "RT": 5},
+    "trigger_source": "axes",
+    "yaw_buttons": (4, 5),  # LB, RB
+    "dpad_source": "hat",
+    "dpad_hat": 0,
 }
 
-BUTTON_YAW_LEFT = 4   # Xbox LB
-BUTTON_YAW_RIGHT = 5  # Xbox RB
-DPAD_HAT = 0
+MACOS_MAPPING = {
+    "axes": {"LX": 0, "LY": 1, "RX": 2, "RY": 3, "LT": 4, "RT": 5},
+    "trigger_source": "axes",
+    "yaw_buttons": (9, 10),  # LB, RB
+    "dpad_source": "buttons",
+    "dpad_buttons": {
+        "open": 11,
+        "close": 12,
+        "ccw": 13,
+        "cw": 14,
+    },
+}
+
+
+def controller_mapping_for_platform(platform: Optional[str] = None) -> dict:
+    """Return the Xbox/Pygame mapping for the current operating system."""
+    return MACOS_MAPPING if (platform or sys.platform) == "darwin" else WINDOWS_MAPPING
 
 YAW_BUTTON_VALUE = 1.0  # output when pressed
 
@@ -70,11 +78,20 @@ class ControllerProcessor:
     """
     def __init__(self):
         self.js = self.init_joystick()
+        self.mapping = controller_mapping_for_platform()
 
     def read_triggers(self) -> tuple[float, float]:
         """Return independent left and right trigger axis values in [-1, 1]."""
-        left = self.get_axis_safe(self.js, AXIS["LT_AXIS"])
-        right = self.get_axis_safe(self.js, AXIS["RT_AXIS"])
+        if self.mapping["trigger_source"] == "buttons":
+            left_button, right_button = self.mapping["trigger_buttons"]
+            return (
+                float(self.get_button_safe(self.js, left_button)),
+                float(self.get_button_safe(self.js, right_button)),
+            )
+
+        axes = self.mapping["axes"]
+        left = self.get_axis_safe(self.js, axes["LT"])
+        right = self.get_axis_safe(self.js, axes["RT"])
         return (
             self.apply_deadzone(left, DEADZONE),
             self.apply_deadzone(right, DEADZONE),
@@ -82,8 +99,9 @@ class ControllerProcessor:
 
     def read_yaw(self) -> float:
         """Returns yaw command RZ in [-1, 1]."""
-        left = self.get_button_safe(self.js, BUTTON_YAW_LEFT)
-        right = self.get_button_safe(self.js, BUTTON_YAW_RIGHT)
+        left_button, right_button = self.mapping["yaw_buttons"]
+        left = self.get_button_safe(self.js, left_button)
+        right = self.get_button_safe(self.js, right_button)
         y = (right - left) * YAW_BUTTON_VALUE
         return self.inv(float(y), INVERT["YAW"])
 
@@ -92,16 +110,17 @@ class ControllerProcessor:
         Read current joystick state and map to [X, Y, RX, RY, RZ] in [-1, 1].
         """
         pygame.event.pump()   # process internal events so axes update
+        axes = self.mapping["axes"]
 
         # Linear:
-        x = self.apply_deadzone(self.get_axis_safe(self.js, AXIS["LX"]), DEADZONE)
-        y = self.apply_deadzone(self.get_axis_safe(self.js, AXIS["LY"]), DEADZONE)
+        x = self.apply_deadzone(self.get_axis_safe(self.js, axes["LX"]), DEADZONE)
+        y = self.apply_deadzone(self.get_axis_safe(self.js, axes["LY"]), DEADZONE)
         x = self.inv(x, INVERT["X"])
         y = self.inv(y, INVERT["Y"])
 
         # Angular:
-        roll = self.apply_deadzone(self.get_axis_safe(self.js, AXIS["RX"]), DEADZONE)   # right stick X
-        pitch = self.apply_deadzone(self.get_axis_safe(self.js, AXIS["RY"]), DEADZONE) # right stick Y
+        roll = self.apply_deadzone(self.get_axis_safe(self.js, axes["RX"]), DEADZONE)   # right stick X
+        pitch = self.apply_deadzone(self.get_axis_safe(self.js, axes["RY"]), DEADZONE) # right stick Y
         yaw = self.read_yaw()
 
         pitch = self.inv(pitch, INVERT["PITCH"])
@@ -117,9 +136,20 @@ class ControllerProcessor:
         wrist: +1 ClockWise,    -1 CounterClockWise
         """
 
-        dpad_x, dpad_y = self.get_hat_safe(self.js, DPAD_HAT)
-        grip = float(dpad_y)  # up=open (+1), down=close (-1)
-        wrist = float(dpad_x)  # right=CW (+1), left=CCW (-1)
+        if self.mapping["dpad_source"] == "hat":
+            dpad_x, dpad_y = self.get_hat_safe(self.js, self.mapping["dpad_hat"])
+            grip = float(dpad_y)  # up=open (+1), down=close (-1)
+            wrist = float(dpad_x)  # right=CW (+1), left=CCW (-1)
+        else:
+            buttons = self.mapping["dpad_buttons"]
+            grip = float(
+                self.get_button_safe(self.js, buttons["open"])
+                - self.get_button_safe(self.js, buttons["close"])
+            )
+            wrist = float(
+                self.get_button_safe(self.js, buttons["cw"])
+                - self.get_button_safe(self.js, buttons["ccw"])
+            )
 
         return grip, wrist
 
