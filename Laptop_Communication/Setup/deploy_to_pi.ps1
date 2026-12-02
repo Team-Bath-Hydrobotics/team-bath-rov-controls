@@ -17,14 +17,29 @@ $ErrorActionPreference = "Stop"
 
 function Require-Command {
     param([string]$Name, [string]$Help)
-    $command = Get-Command $Name -ErrorAction SilentlyContinue
+    # Take only the first match: if the same exe is on PATH twice, Get-Command
+    # returns several results and .Source becomes an array, which the call
+    # operator would run as "exe exe <args>".
+    $command = Get-Command $Name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if (-not $command) { throw "'$Name' is required. $Help" }
-    return $command.Source
+    return [string]$command.Source
+}
+
+function Find-ArduinoCli {
+    $command = Get-Command "arduino-cli.exe" -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($command) { return [string]$command.Source }
+    foreach ($candidate in @(
+        (Join-Path $env:ProgramFiles "Arduino CLI\arduino-cli.exe"),
+        (Join-Path $env:LOCALAPPDATA "Microsoft\WinGet\Links\arduino-cli.exe")
+    )) {
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
+    }
+    return $null
 }
 
 function Ensure-ArduinoCli {
-    $command = Get-Command "arduino-cli.exe" -ErrorAction SilentlyContinue
-    if ($command) { return $command.Source }
+    $existing = Find-ArduinoCli
+    if ($existing) { return $existing }
 
     $winget = Get-Command "winget.exe" -ErrorAction SilentlyContinue
     if (-not $winget) {
@@ -35,12 +50,14 @@ function Ensure-ArduinoCli {
     & $winget.Source install --id ArduinoSA.CLI --exact --silent --accept-package-agreements --accept-source-agreements | Out-Host
     if ($LASTEXITCODE -ne 0) { throw "winget could not install Arduino CLI (exit code $LASTEXITCODE)." }
 
-    # winget may update the user PATH after this PowerShell process has started.
-    # Check its normal link location as well as PATH before reporting an error.
-    $command = Get-Command "arduino-cli.exe" -ErrorAction SilentlyContinue
-    if ($command) { return $command.Source }
-    $wingetLink = Join-Path $env:LOCALAPPDATA "Microsoft\WinGet\Links\arduino-cli.exe"
-    if (Test-Path -LiteralPath $wingetLink -PathType Leaf) { return $wingetLink }
+    # winget updates PATH in the registry, not in this running process, so
+    # reload it before looking again (as well as checking the install folders).
+    $env:Path = @(
+        [Environment]::GetEnvironmentVariable("Path", "Machine"),
+        [Environment]::GetEnvironmentVariable("Path", "User")
+    ) -join ";"
+    $installed = Find-ArduinoCli
+    if ($installed) { return $installed }
 
     throw "Arduino CLI was installed, but this PowerShell session cannot find arduino-cli.exe. Open a new PowerShell window and run the script again."
 }
