@@ -10,6 +10,7 @@ required; the final Linux installation steps run on the Pi over SSH.
 param(
     [string]$PiTarget = "tbhy@10.0.0.2",
     [string]$PiRemoteDirectory = "rov-software",
+    [string]$Esp32Sketch = "Thrusters/thruster_hydrorobotics_pid/thruster_hydrorobotics_pid.ino",
     [switch]$NoDelete
 )
 
@@ -79,7 +80,6 @@ $script:TarCommand = Require-Command "tar.exe" "Install a tar implementation and
 $curlCommand = Require-Command "curl.exe" "Install curl and try again."
 $script:UvCommand = Require-Command "uv.exe" "Install uv from https://docs.astral.sh/uv/getting-started/installation/ and try again."
 $script:ArduinoCliCommand = Ensure-ArduinoCli
-$localPythonCommand = Require-Command "python.exe" "Install Python 3 on this laptop and try again."
 
 # The laptop has internet access and prepares the compiled images. The Pi only
 # receives those images and uses esptool to flash them offline.
@@ -127,12 +127,20 @@ $deleteValue = if ($NoDelete) { "0" } else { "1" }
 
 try {
     New-Item -ItemType Directory -Path $stageDir | Out-Null
-    $esp32Sketch = Join-Path $softwareDir "Thrusters\thruster_hydrorobotics_pid\thruster_hydrorobotics_pid.ino"
+    if (-not [System.IO.Path]::IsPathRooted($Esp32Sketch)) {
+        $Esp32Sketch = Join-Path $softwareDir $Esp32Sketch
+    }
+    if (-not (Test-Path -LiteralPath $Esp32Sketch -PathType Leaf)) {
+        throw "ESP32 sketch does not exist: $Esp32Sketch"
+    }
+    $esp32Sketch = (Resolve-Path -LiteralPath $Esp32Sketch).Path
+    if ([System.IO.Path]::GetExtension($esp32Sketch) -ne ".ino") {
+        throw "ESP32 sketch must be an .ino file: $esp32Sketch"
+    }
     $esp32FirmwareDir = Join-Path $stageDir "esp32-firmware"
     $prepareFirmwareScript = Join-Path $PSScriptRoot "prepare_esp_firmware.py"
-    Write-Host "Preparing offline ESP32 firmware bundle..." -ForegroundColor Cyan
-    & $localPythonCommand $prepareFirmwareScript "--sketch" $esp32Sketch "--output" $esp32FirmwareDir "--arduino-cli" $script:ArduinoCliCommand
-    if ($LASTEXITCODE -ne 0) { throw "Could not compile the ESP32 thruster firmware." }
+    Write-Host "Preparing offline ESP32 firmware bundle from $esp32Sketch..." -ForegroundColor Cyan
+    Invoke-Uv @("run", "--no-project", "--managed-python", "--python", "3", "--script", $prepareFirmwareScript, "--sketch", $esp32Sketch, "--output", $esp32FirmwareDir, "--arduino-cli", $script:ArduinoCliCommand)
 
     $requirementsFile = Join-Path $stageDir "requirements.txt"
     $communicationRequirementsFile = Join-Path $stageDir "communicationv2-requirements.txt"
