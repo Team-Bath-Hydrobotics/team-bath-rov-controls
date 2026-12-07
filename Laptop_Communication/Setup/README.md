@@ -61,9 +61,19 @@ run-software
 
 The deployment scripts compile the default thruster sketch
 (`Thrusters/thruster_hydrorobotics_pid/thruster_hydrorobotics_pid.ino`) on the
-laptop and transfer the resulting flash images to the Pi. `flash-esp` on the
-Pi then uses its bundled `esptool` dependency to flash the USB-connected ESP32;
-the Pi does not need internet access or Arduino CLI.
+laptop and transfer the resulting flash images to the Pi. To compile another
+sketch, supply its path relative to `Rov/Software` (or an absolute path):
+
+```bash
+ESP32_SKETCH=Thrusters/my_controller/my_controller.ino ./deploy_to_pi.sh
+```
+
+```powershell
+.\deploy_to_pi.ps1 -Esp32Sketch Thrusters/my_controller/my_controller.ino
+```
+
+`flash-esp` on the Pi then uses its bundled `esptool` dependency to flash the
+USB-connected ESP32; the Pi does not need internet access or Arduino CLI.
 
 On its first run, the deployment script installs Arduino CLI on the laptop
 (using the Arduino installer on macOS/WSL or `winget` on Windows), then installs
@@ -108,10 +118,10 @@ intended `/dev/serial/by-id/...` link.
 ```
 
 The Windows script runs natively and does not require WSL. It needs the
-Windows OpenSSH Client, `curl.exe`, `tar.exe`, `uv`, and Python on the laptop.
-Current Windows installations include the first three; install `uv` and Python
-if they are missing. The script installs Arduino CLI through `winget` when
-needed.
+Windows OpenSSH Client, `curl.exe`, `tar.exe`, and `uv` on the laptop. Current
+Windows installations include the first three; install `uv` if it is missing.
+The script uses a uv-managed Python interpreter for firmware preparation and
+installs Arduino CLI through `winget` when needed.
 
 Both scripts delete remote project files that are absent locally. Pass `-NoDelete` to `deploy_to_pi.ps1`, or set `DEPLOY_DELETE=0 ./deploy_to_pi.sh`, to keep such files on the Pi.
 

@@ -11,6 +11,7 @@ COMMUNICATION_DIR="$SOFTWARE_DIR/Communicationv2"
 PI_TARGET=${PI_TARGET:-tbhy@10.0.0.2}
 PI_REMOTE_DIR=${PI_REMOTE_DIR:-rov-software}
 DEPLOY_DELETE=${DEPLOY_DELETE:-1}
+DEFAULT_ESP32_SKETCH="Thrusters/thruster_hydrorobotics_pid/thruster_hydrorobotics_pid.ino"
 
 fail() {
     echo "Error: $*" >&2
@@ -46,7 +47,7 @@ ensure_esp32_build_dependencies() {
     arduino-cli lib install ESP32Servo
 }
 
-for command in ssh rsync curl tar python3; do
+for command in ssh rsync curl tar; do
     require_command "$command" "Install it and try again."
 done
 
@@ -97,10 +98,15 @@ cleanup() {
 }
 trap cleanup EXIT
 
-ESP32_SKETCH="$SOFTWARE_DIR/Thrusters/thruster_hydrorobotics_pid/thruster_hydrorobotics_pid.ino"
+ESP32_SKETCH=${ESP32_SKETCH:-$DEFAULT_ESP32_SKETCH}
+if [[ "$ESP32_SKETCH" != /* ]]; then
+    ESP32_SKETCH="$SOFTWARE_DIR/$ESP32_SKETCH"
+fi
+[ -f "$ESP32_SKETCH" ] || fail "ESP32 sketch does not exist: $ESP32_SKETCH"
+[[ "$ESP32_SKETCH" == *.ino ]] || fail "ESP32 sketch must be an .ino file: $ESP32_SKETCH"
 ESP32_FIRMWARE_DIR="$STAGE_DIR/esp32-firmware"
-echo "Preparing offline ESP32 firmware bundle..."
-python3 "$SCRIPT_DIR/prepare_esp_firmware.py" \
+echo "Preparing offline ESP32 firmware bundle from $ESP32_SKETCH..."
+uv run --no-project --managed-python --python 3 --script "$SCRIPT_DIR/prepare_esp_firmware.py" \
     --sketch "$ESP32_SKETCH" \
     --output "$ESP32_FIRMWARE_DIR"
 
