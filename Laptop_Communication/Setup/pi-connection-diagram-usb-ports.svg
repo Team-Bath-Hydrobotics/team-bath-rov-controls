@@ -19,22 +19,22 @@
   <text class="label small" x="800" y="400" text-anchor="middle">ROV control computer</text>
   <rect x="600" y="420" width="120" height="42" rx="8" fill="#c9e2d8"/>
   <rect x="600" y="490" width="120" height="42" rx="8" fill="#c9e2d8"/>
-  <rect x="880" y="454" width="120" height="42" rx="8" fill="#c9e2d8"/>
+  <rect x="600" y="560" width="120" height="42" rx="8" fill="#c9e2d8"/>
   <text class="label small" x="660" y="447" text-anchor="middle">USB A Port</text>
   <text class="label small" x="660" y="517" text-anchor="middle">USB A Port</text>
-  <text class="label small" x="940" y="482" text-anchor="middle">USB A Port</text>
+  <text class="label small" x="660" y="587" text-anchor="middle">USB A Port</text>
   <rect class="port" x="747" y="615" width="106" height="22" rx="5"/>
   <text class="label small" x="800" y="596" text-anchor="middle">Ethernet port</text>
-  <rect x="588" y="555" width="24" height="50" rx="8" fill="#d98235"/>
-  <text class="label small" x="625" y="585">USB-C power</text>
+  <rect x="988" y="390" width="24" height="50" rx="8" fill="#d98235"/>
+  <text class="label small" x="970" y="421" text-anchor="end">USB-C power</text>
 
   <!-- mains power -->
-  <rect class="plug" x="85" y="365" width="250" height="165" rx="18"/>
-  <text class="label h" x="210" y="420" text-anchor="middle">Plug socket</text>
-  <text class="label t" x="210" y="455" text-anchor="middle">Mains power</text>
-  <path d="M180 480 v24 M240 480 v24" stroke="#f97316" stroke-width="8" stroke-linecap="round"/>
-  <path class="power" d="M335 447 H410 V580 H588"/>
-  <text class="label t" x="454" y="568" text-anchor="middle">USB-C</text>
+  <rect class="plug" x="1190" y="155" width="280" height="150" rx="18"/>
+  <text class="label h" x="1330" y="210" text-anchor="middle">Plug socket</text>
+  <text class="label t" x="1330" y="245" text-anchor="middle">Mains power</text>
+  <path d="M1300 262 v18 M1360 262 v18" stroke="#d98235" stroke-width="6" stroke-linecap="round"/>
+  <path class="power" d="M1190 230 H1100 Q1060 230 1060 270 V415 H1012"/>
+  <text class="label t" x="1100" y="210" text-anchor="middle">USB-C power</text>
 
   <!-- Cameras -->
   <rect class="camera" x="45" y="145" width="360" height="120" rx="18"/>
@@ -43,18 +43,19 @@
   <path class="usb" d="M405 205 H460 Q480 205 480 225 V440 H600"/>
   <text class="label t" x="470" y="184" text-anchor="middle">USB cable</text>
 
-  <rect class="camera" x="45" y="650" width="360" height="120" rx="18"/>
-  <text class="label h" x="225" y="700" text-anchor="middle">ExploreHD USB Camera 2</text>
-  <text class="label small" x="225" y="731" text-anchor="middle">DeepWater Exploration</text>
-  <path class="usb" d="M405 710 H520 Q540 710 540 690 V511 H600"/>
-  <text class="label t" x="475" y="745" text-anchor="middle">USB cable</text>
+  <rect class="camera" x="45" y="375" width="360" height="120" rx="18"/>
+  <text class="label h" x="225" y="425" text-anchor="middle">ExploreHD USB Camera 2</text>
+  <text class="label small" x="225" y="456" text-anchor="middle">DeepWater Exploration</text>
+  <path class="usb" d="M405 470 H520 Q540 470 540 490 V511 H600"/>
+  <text class="label t" x="480" y="495" text-anchor="middle">USB cable</text>
 
   <!-- ESP32 -->
-  <rect class="device" x="1190" y="155" width="280" height="130" rx="18"/>
-  <text class="label h" x="1330" y="210" text-anchor="middle">ESP32</text>
-  <text class="label t" x="1330" y="242" text-anchor="middle">Microcontroller</text>
-  <path class="usb" d="M1190 220 H1090 Q1055 220 1055 265 V475 H1000"/>
-  <text class="label t" x="1090" y="200" text-anchor="middle">USB cable</text>
+  <rect class="device" x="45" y="650" width="360" height="130" rx="18"/>
+  <text class="label h" x="225" y="693" text-anchor="middle">ESP32</text>
+  <text class="label t" x="225" y="723" text-anchor="middle">Actuation and Sensor</text>
+  <text class="label t" x="225" y="748" text-anchor="middle">Microcontroller</text>
+  <path class="usb" d="M405 715 H540 Q560 715 560 695 V581 H600"/>
+  <text class="label t" x="475" y="745" text-anchor="middle">USB cable</text>
 
   <!-- Network route -->
   <rect class="adapter" x="1145" y="530" width="245" height="130" rx="18"/>

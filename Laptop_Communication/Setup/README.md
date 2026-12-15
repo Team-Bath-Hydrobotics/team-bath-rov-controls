@@ -1,6 +1,8 @@
 ## Connecting to the Raspberry Pi
 
-![ROV Raspberry Pi connection diagram](pi-connection-diagram.svg)
+![ROV Raspberry Pi connection diagram](pi-connection-diagram-usb-ports.svg)
+
+The cameras and ESP32 are optional and do not need to be connected for setup.
 
 **For testing:** Power the Raspberry Pi directly from a plug socket using a USB-C power supply. Do not use the buck converter or ROV power supply.
 
