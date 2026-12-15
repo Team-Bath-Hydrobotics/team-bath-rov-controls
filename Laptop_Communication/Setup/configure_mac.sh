@@ -24,10 +24,7 @@ fi
 
 # 2. Configure Static IP on the Mac
 
-echo "Note: the ROV is configured to communicate to 10.0.0.1. You most likely want the default."
-
-read -p "Enter static IP for your Mac [default: $DEFAULT_LOCAL_IP]: " LOCAL_IP
-LOCAL_IP=${LOCAL_IP:-$DEFAULT_LOCAL_IP}
+LOCAL_IP=$DEFAULT_LOCAL_IP
 
 echo ""
 echo "Configuring '$ADAPTER_NAME' with static IP $LOCAL_IP (requires Mac admin password)..."
