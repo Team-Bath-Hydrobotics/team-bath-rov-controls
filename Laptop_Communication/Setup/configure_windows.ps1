@@ -27,13 +27,8 @@ if (-not $adapter) {
 }
 
 # 2. Configure Static IP on the Windows adapter
-Write-Host ""
-Write-Host "Note: the ROV is configured to communicate to 10.0.0.1. You most likely want the default."
-Write-Host ""
-$LOCAL_IP = Read-Host "Enter static IP for your PC [default: $DEFAULT_LOCAL_IP]"
-if ([string]::IsNullOrWhiteSpace($LOCAL_IP)) {
-    $LOCAL_IP = $DEFAULT_LOCAL_IP
-}
+
+$LOCAL_IP = $DEFAULT_LOCAL_IP
 
 Write-Host ""
 Write-Host "Configuring '$ADAPTER_NAME' with static IP $LOCAL_IP (requires Administrator privileges)..."
