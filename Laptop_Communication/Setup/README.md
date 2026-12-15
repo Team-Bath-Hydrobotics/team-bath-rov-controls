@@ -1,5 +1,11 @@
 ## Connecting to the Raspberry Pi
 
+![ROV Raspberry Pi connection diagram](pi-connection-diagram-usb-ports.svg)
+
+The cameras and ESP32 are optional and do not need to be connected for setup.
+
+**For testing:** Power the Raspberry Pi directly from a plug socket using a USB-C power supply. Do not use the buck converter or ROV power supply.
+
 Plug the Raspberry Pi directly into your laptop via Ethernet, then run the setup script for your OS. This will configure a static IP for your machine (`10.0.0.1`), copy your SSH key to the Pi (`10.0.0.2`), and set up an `ssh rov` shortcut.
 
 ### macOS
@@ -11,7 +17,7 @@ chmod +x configure_mac.sh
 ```
 
 ### Windows
-1. Right-click the **Start Menu** and select **Terminal (Admin)** or **PowerShell (Admin)**.
+1. Right-click the **Start Menu** and select **PowerShell (Admin)**.
 2. Navigate to the setup directory and run:
 ```powershell
 cd Laptop_Communication\Setup
@@ -114,6 +120,8 @@ intended `/dev/serial/by-id/...` link.
 **On Windows PowerShell:**
 
 ```powershell
+cd Laptop_Communication\Setup
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 .\deploy_to_pi.ps1
 ```
 
@@ -140,6 +148,8 @@ Pi without the Pi requiring internet access:
 On Windows PowerShell, with Docker Desktop's WSL integration enabled:
 
 ```powershell
+cd Laptop_Communication\Setup
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 .\provision_pi_camera.ps1
 ```
 

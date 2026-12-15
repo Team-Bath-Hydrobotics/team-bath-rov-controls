@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="980" viewBox="0 0 1600 980" role="img" aria-labelledby="title desc">
+  <title id="title">ROV Raspberry Pi connection diagram</title>
+  <desc id="desc">A Raspberry Pi is powered by USB-C from a wall socket, connected to two ExploreHD USB cameras and an ESP32, and linked by Ethernet through a USB-A Ethernet adapter to a laptop.</desc>
+  <defs>
+    <style>
+      .bg{fill:#f5f8fa}.box{fill:#fff;stroke:#d9e3e9;stroke-width:2}.pi{fill:#e7f2ee;stroke:#367969;stroke-width:3}.port{fill:#367969}.label{font-family:Arial,sans-serif;fill:#203443}.title{font-size:37px;font-weight:700}.h{font-size:24px;font-weight:700}.t{font-size:19px}.small{font-size:17px}.power{stroke:#d98235;stroke-width:5;fill:none;stroke-linecap:round;stroke-linejoin:round}.usb{stroke:#3c78b7;stroke-width:5;fill:none;stroke-linecap:round;stroke-linejoin:round}.network{stroke:#298d7b;stroke-width:5;fill:none;stroke-linecap:round;stroke-linejoin:round}.plug{fill:#fff;stroke:#eacdaf;stroke-width:2}.camera{fill:#fff;stroke:#c9dceb;stroke-width:2}.device{fill:#fff;stroke:#d7d1e8;stroke-width:2}.laptop{fill:#fff;stroke:#cbd5e7;stroke-width:2}.adapter{fill:#fff;stroke:#b9ddd5;stroke-width:2}
+    </style>
+    <marker id="arrow-power" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto"><path d="M0,0 L10,5 L0,10 Z" fill="#f97316"/></marker>
+    <marker id="arrow-usb" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto"><path d="M0,0 L10,5 L0,10 Z" fill="#2563eb"/></marker>
+    <marker id="arrow-network" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto"><path d="M0,0 L10,5 L0,10 Z" fill="#16a34a"/></marker>
+  </defs>
+  <rect class="bg" width="1600" height="980"/>
+  <text class="label title" x="800" y="65" text-anchor="middle">ROV Raspberry Pi — Required Connections</text>
+  <text class="label t" x="800" y="98" text-anchor="middle">Connect all equipment before powering on</text>
+
+  <!-- Pi -->
+  <rect class="pi" x="600" y="320" width="400" height="330" rx="28"/>
+  <text class="label h" x="800" y="370" text-anchor="middle">Raspberry Pi</text>
+  <text class="label small" x="800" y="400" text-anchor="middle">ROV control computer</text>
+  <rect x="600" y="420" width="120" height="42" rx="8" fill="#c9e2d8"/>
+  <rect x="600" y="490" width="120" height="42" rx="8" fill="#c9e2d8"/>
+  <rect x="600" y="560" width="120" height="42" rx="8" fill="#c9e2d8"/>
+  <text class="label small" x="660" y="447" text-anchor="middle">USB A Port</text>
+  <text class="label small" x="660" y="517" text-anchor="middle">USB A Port</text>
+  <text class="label small" x="660" y="587" text-anchor="middle">USB A Port</text>
+  <rect class="port" x="747" y="615" width="106" height="22" rx="5"/>
+  <text class="label small" x="800" y="596" text-anchor="middle">Ethernet port</text>
+  <rect x="988" y="390" width="24" height="50" rx="8" fill="#d98235"/>
+  <text class="label small" x="970" y="421" text-anchor="end">USB-C power</text>
+
+  <!-- mains power -->
+  <rect class="plug" x="1190" y="155" width="280" height="150" rx="18"/>
+  <text class="label h" x="1330" y="210" text-anchor="middle">Plug socket</text>
+  <text class="label t" x="1330" y="245" text-anchor="middle">Mains power</text>
+  <path d="M1300 262 v18 M1360 262 v18" stroke="#d98235" stroke-width="6" stroke-linecap="round"/>
+  <path class="power" d="M1190 230 H1100 Q1060 230 1060 270 V415 H1012"/>
+  <text class="label t" x="1100" y="210" text-anchor="middle">USB-C power</text>
+
+  <!-- Cameras -->
+  <rect class="camera" x="45" y="145" width="360" height="120" rx="18"/>
+  <text class="label h" x="225" y="195" text-anchor="middle">ExploreHD USB Camera 1</text>
+  <text class="label small" x="225" y="226" text-anchor="middle">DeepWater Exploration</text>
+  <path class="usb" d="M405 205 H460 Q480 205 480 225 V440 H600"/>
+  <text class="label t" x="470" y="184" text-anchor="middle">USB cable</text>
+
+  <rect class="camera" x="45" y="375" width="360" height="120" rx="18"/>
+  <text class="label h" x="225" y="425" text-anchor="middle">ExploreHD USB Camera 2</text>
+  <text class="label small" x="225" y="456" text-anchor="middle">DeepWater Exploration</text>
+  <path class="usb" d="M405 470 H520 Q540 470 540 490 V511 H600"/>
+  <text class="label t" x="480" y="495" text-anchor="middle">USB cable</text>
+
+  <!-- ESP32 -->
+  <rect class="device" x="45" y="650" width="360" height="130" rx="18"/>
+  <text class="label h" x="225" y="693" text-anchor="middle">ESP32</text>
+  <text class="label t" x="225" y="723" text-anchor="middle">Actuation and Sensor</text>
+  <text class="label t" x="225" y="748" text-anchor="middle">Microcontroller</text>
+  <path class="usb" d="M405 715 H540 Q560 715 560 695 V581 H600"/>
+  <text class="label t" x="475" y="745" text-anchor="middle">USB cable</text>
+
+  <!-- Network route -->
+  <rect class="adapter" x="1145" y="530" width="245" height="130" rx="18"/>
+  <text class="label h" x="1268" y="578" text-anchor="middle">USB-A / Ethernet</text>
+  <text class="label h" x="1268" y="609" text-anchor="middle">adapter</text>
+  <text class="label small" x="1268" y="638" text-anchor="middle">USB-A end → laptop</text>
+  <path class="network" d="M853 626 H1060 Q1090 626 1090 595 H1145"/>
+  <text class="label t" x="990" y="668" text-anchor="middle">Ethernet cable</text>
+  <rect class="laptop" x="1165" y="765" width="300" height="125" rx="16"/>
+  <rect x="1210" y="785" width="210" height="68" rx="5" fill="#c7d2fe" stroke="#4338ca" stroke-width="3"/>
+  <path d="M1195 870 H1435 L1460 890 H1170 Z" fill="#a5b4fc" stroke="#4338ca" stroke-width="3"/>
+  <text class="label h" x="1315" y="825" text-anchor="middle">Laptop</text>
+  <path class="usb" d="M1268 660 V765"/>
+  <text class="label t" x="1345" y="725">USB-A</text>
+
+  <!-- Key -->
+  <line class="power" x1="90" y1="930" x2="145" y2="930"/><text class="label small" x="158" y="936">Power</text>
+  <line class="usb" x1="315" y1="930" x2="370" y2="930"/><text class="label small" x="383" y="936">USB</text>
+  <line class="network" x1="515" y1="930" x2="570" y2="930"/><text class="label small" x="583" y="936">Ethernet</text>
+</svg>
