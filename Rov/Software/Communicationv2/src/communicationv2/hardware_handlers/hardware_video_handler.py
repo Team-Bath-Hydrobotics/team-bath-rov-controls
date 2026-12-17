@@ -1,320 +1,397 @@
-import json
-from pathlib import Path
-import time
-import subprocess
-import re
-import threading
+"""
+HardwareVideoHandler: streams the ROV's USB cameras (DeepWater Exploration
+exploreHD) to the video processor over RTSP.
 
-import gi
-gi.require_version('Gst', '1.0')
-gi.require_version('GstRtspServer', '1.0')
-from gi.repository import Gst, GLib, GstRtspServer
+The cameras encode H.264 themselves, so the Pi doesn't re-encode anything. An
+RTSP server passes each camera's H.264 through to
+rtsp://<Pi IP>:<port>/<camera name>, which is where the video processor's
+RTPClient reads it.
+
+The RTSP server (rtsp_camera_server.py, next to this file) runs as a separate
+process under the system Python, which has GStreamer's bindings from apt. A
+crash in the video code then can't take the broker (and the thrusters) down
+with it. This class starts that process, restarts it if it dies, forwards its
+log lines to the broker's logger, and stops it in close().
+
+Settings are in cameras.json, next to this file. See hardware_video_handler.md.
+"""
+
+import argparse
+import json
+import logging
+import os
+import re
+import subprocess
+import threading
+import time
+from pathlib import Path
 
 from ..handler_base_classes.video_handler import VideoHandler
 
-Gst.init(None)
+HERE = Path(__file__).resolve().parent
+DEFAULT_CONFIG_PATH = HERE / "cameras.json"
+SERVER_SCRIPT = HERE / "rtsp_camera_server.py"
+V4L_BY_PATH_DIR = Path("/dev/v4l/by-path")
 
-DEFAULT_CAMERA_CONFIG = {
-    "width": 1920,
-    "height": 1080,
-    "framerate": 30
+STREAMING_DEFAULTS = {"port": 8554, "stall_timeout_s": 5, "python": "/usr/bin/python3"}
+CAMERA_DEFAULTS = {"type": "usb", "width": 1920, "height": 1080, "framerate": 30}
+CAMERA_KEYS = {"type", "device_id", "gst_source", "width", "height", "framerate"}
+
+# The server is restarted after 1 s, then 2, 4, ... up to 30 s. A server that
+# ran for HEALTHY_RUN_S before stopping starts again from 1 s.
+RESTART_DELAY_MIN_S = 1.0
+RESTART_DELAY_MAX_S = 30.0
+HEALTHY_RUN_S = 30.0
+# close() waits this long for the server to exit before terminating it.
+STOP_TIMEOUT_S = 5.0
+
+LOG_LEVELS = {
+    "DEBUG": logging.DEBUG,
+    "INFO": logging.INFO,
+    "WARNING": logging.WARNING,
+    "ERROR": logging.ERROR,
 }
+CAMERA_NAME_RE = re.compile(r"[A-Za-z0-9_-]+")
+# An absolute path with no spaces, quotes or backslashes, so it can go into a
+# GStreamer launch line as it is. Real /dev/v4l paths never contain those.
+DEVICE_RE = re.compile(r'/[^\s"\\]+')
+
+
+def load_config(path):
+    """Read and check a cameras.json file. Raises ValueError if it's wrong."""
+    with open(path, encoding="utf-8") as f:
+        try:
+            raw = json.load(f)
+        except json.JSONDecodeError as e:
+            raise ValueError(f"{path}: not valid JSON: {e}") from None
+    return validate_config(raw, source=str(path))
+
+
+def validate_config(raw, source="cameras.json"):
+    """
+    Return {"streaming": {...}, "cameras": [...]} with defaults filled in, each
+    camera with its "name" added. Raises ValueError if anything is wrong.
+    """
+
+    def fail(message):
+        raise ValueError(f"{source}: {message}")
+
+    def positive_int(value):
+        return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+    if not isinstance(raw, dict):
+        fail("must be a JSON object")
+    unknown = set(raw) - {"cameras", "streaming"}
+    if unknown:
+        fail(f"unknown keys {sorted(unknown)}")
+
+    streaming = raw.get("streaming", {})
+    if not isinstance(streaming, dict):
+        fail('"streaming" must be a JSON object')
+    if "ip" in streaming:
+        fail(
+            "streaming.ip isn't used: the RTSP server listens on all of the "
+            "Pi's network connections. Remove it."
+        )
+    unknown = set(streaming) - set(STREAMING_DEFAULTS)
+    if unknown:
+        fail(f"streaming: unknown keys {sorted(unknown)}")
+    streaming = {**STREAMING_DEFAULTS, **streaming}
+    if not positive_int(streaming["port"]) or streaming["port"] > 65535:
+        fail("streaming.port must be a port number (1-65535)")
+    stall = streaming["stall_timeout_s"]
+    if isinstance(stall, bool) or not isinstance(stall, (int, float)) or stall <= 0:
+        fail("streaming.stall_timeout_s must be a number of seconds above 0")
+    if not isinstance(streaming["python"], str) or not streaming["python"]:
+        fail("streaming.python must be the path of a Python interpreter")
+
+    cameras = raw.get("cameras")
+    if not isinstance(cameras, dict) or not cameras:
+        fail('needs "cameras", with at least one camera')
+    checked_cameras = []
+    for name, camera in cameras.items():
+        where = f"cameras.{name}"
+        if not CAMERA_NAME_RE.fullmatch(name):
+            fail(
+                f"{where}: a camera's name must be letters, digits, _ or -. It's "
+                "the RTSP path, so it must match the video processor's "
+                "stream_name."
+            )
+        if not isinstance(camera, dict):
+            fail(f"{where} must be a JSON object")
+        unknown = set(camera) - CAMERA_KEYS
+        if unknown:
+            fail(f"{where}: unknown keys {sorted(unknown)}")
+        camera = {**CAMERA_DEFAULTS, **camera, "name": name}
+        if camera["type"] != "usb":
+            fail(
+                f"{where}: type {camera['type']!r} isn't supported; "
+                'HardwareVideoHandler only streams "usb" cameras'
+            )
+        if ("device_id" in camera) == ("gst_source" in camera):
+            fail(f'{where}: give either "device_id" or "gst_source"')
+        if "device_id" in camera and not (
+            isinstance(camera["device_id"], str)
+            and DEVICE_RE.fullmatch(camera["device_id"])
+        ):
+            fail(
+                f"{where}: device_id must be an absolute path such as "
+                "/dev/v4l/by-path/...-video-index2"
+            )
+        if "gst_source" in camera and not (
+            isinstance(camera["gst_source"], str) and camera["gst_source"].strip()
+        ):
+            fail(f"{where}: gst_source must be a GStreamer pipeline")
+        for key in ("width", "height", "framerate"):
+            if not positive_int(camera[key]):
+                fail(f"{where}: {key} must be a whole number above 0")
+        checked_cameras.append(camera)
+    return {"streaming": streaming, "cameras": checked_cameras}
+
+
+def camera_launch(camera):
+    """The gst-rtsp-server launch line for one camera."""
+    if "gst_source" in camera:
+        source = camera["gst_source"]
+    else:
+        # The camera's own H.264 is passed through: parsed and put in RTP
+        # packets, never decoded or re-encoded.
+        source = (
+            f'v4l2src device="{camera["device_id"]}" '
+            f'! video/x-h264,width={camera["width"]},height={camera["height"]},'
+            f'framerate={camera["framerate"]}/1'
+        )
+    return f"( {source} ! h264parse ! rtph264pay name=pay0 pt=96 config-interval=-1 )"
+
+
+def camera_label(camera):
+    if "gst_source" in camera:
+        return "gst_source"
+    return (
+        f'{camera["device_id"]}, H.264 {camera["width"]}x{camera["height"]} '
+        f'at {camera["framerate"]} fps'
+    )
+
+
+def server_config(config):
+    """What rtsp_camera_server.py is given on its command line."""
+    return {
+        "port": config["streaming"]["port"],
+        "stall_timeout_s": config["streaming"]["stall_timeout_s"],
+        "streams": [
+            {
+                "name": camera["name"],
+                "launch": camera_launch(camera),
+                "label": camera_label(camera),
+            }
+            for camera in config["cameras"]
+        ],
+    }
 
 
 class HardwareVideoHandler(VideoHandler):
-    def __init__(self, logger):
+    """
+    Streams the USB cameras listed in cameras.json over RTSP.
+
+    The broker creates it, calls start() once, and close() when it stops.
+    start() returns at once: the RTSP server starts in the background, and a
+    camera that isn't plugged in yet is served once it is.
+    """
+
+    def __init__(self, logger, config_path=None):
         super().__init__(logger)
-        cameras_path = Path(__file__).resolve().parent / "cameras.json"
-        with cameras_path.open("r") as f:
-            camera_streamer_config = json.load(f)
-
-
-        self.source_config = camera_streamer_config["cameras"]
-        self.ip = camera_streamer_config["streaming"]["ip"]
-        self.port = camera_streamer_config["streaming"]["port"]
-        self.pipelines = []
-        self.loop = GLib.MainLoop()
-        self.logger = logger
-
-
-        self.server = GstRtspServer.RTSPServer()
-        self.mounts = self.server.get_mount_points()
-        self.server.set_service(f"{self.port}")
+        self.config_path = Path(config_path) if config_path else DEFAULT_CONFIG_PATH
+        self.config = load_config(self.config_path)
+        self._stop = threading.Event()
+        self._broker_stop = None
+        self._lock = threading.Lock()
+        self._process = None
+        self._thread = None
+        self._warn_about_missing_cameras()
 
     def start(self, stop_event):
-        """Start the RTSP streamer in its own broker-owned thread."""
-        if hasattr(self, "_stream_thread") and self._stream_thread.is_alive():
+        """Start the RTSP server in the background. Returns at once."""
+        if self._thread is not None:
             return
-        self._stream_thread = threading.Thread(
-            target=self.run,
-            args=(stop_event,),
-            name="video",
-            daemon=True,
+        self._broker_stop = stop_event
+        self._thread = threading.Thread(
+            target=self._run, name="hardware-video", daemon=True
         )
-        self._stream_thread.start()
-
-    def run(self, stop_event):
-        self.stop_event = stop_event
-        sources = self.discover_sources()
-
-        if not sources:
-            self.logger.error("No valid cameras found")
-            return
-        for name, cfg in sources:
-            self.add_rtsp_stream(name, cfg)
-
-        self.server.attach(None)
-
-        self.logger.info("RTSP server running")
-
-        try:
-            context = self.loop.get_context()
-            while not stop_event.is_set():
-                context.iteration(False)
-                time.sleep(0.01)
-        except Exception as e:
-            self.logger.error(f"CameraStreamer Exception: {e}")
-        finally:
-            self.logger.info("Stopping camera pipelines...")
-            self.stop()
-
-
-    def add_rtsp_stream(self, name, cfg):
-        width = cfg["width"]
-        height = cfg["height"]
-        framerate = cfg["framerate"]
-        src_type = name.split("_")[0]
-        device = cfg.get("device_id")
-        fmt = cfg.get("format", "mjpeg")
-
-        pipeline = self.build_pipeline(src_type, device, width, height, framerate, fmt)
-
-        factory = GstRtspServer.RTSPMediaFactory()
-        self.logger.info(f"[PIPELINE {name}] {pipeline}")
-        factory.set_launch(pipeline)
-        factory.set_shared(True)              # KEY: single pipeline instance
-        factory.set_eos_shutdown(False)       # prevent restart loops
-        factory.set_latency(100)              # stabilises jitter buffer
-        factory.set_buffer_size(4096)
-
-        mount_path = f"/{name}"
-        self.mounts.add_factory(mount_path, factory)
-
-        self.logger.info(f"RTSP stream added: rtsp://<pi-ip>:{self.port}{mount_path}")
-
-
-    def stop(self):
-        self.logger.info("Stopping RTSP server")
-        self.loop.quit()
+        self._thread.start()
 
     def close(self):
-        """Stop the stream and wait briefly for its worker to exit."""
-        self.stop()
-        stream_thread = getattr(self, "_stream_thread", None)
-        if stream_thread is not None and stream_thread is not threading.current_thread():
-            stream_thread.join(timeout=5.0)
+        """Stop the RTSP server. Safe to call more than once."""
+        self._stop.set()
+        self._stop_server()
+        if self._thread is not None:
+            self._thread.join(timeout=STOP_TIMEOUT_S + 5)
 
-    def on_message(self, bus, message, stream_id):
-        msg_type = message.type
+    @property
+    def server_pid(self):
+        """PID of the RTSP server process, or None while it isn't running."""
+        with self._lock:
+            return self._process.pid if self._process else None
 
-        if msg_type == Gst.MessageType.EOS:
-            self.logger.info(f"[Stream {stream_id}] EOS received")
+    def _stopping(self):
+        broker_stopping = self._broker_stop is not None and self._broker_stop.is_set()
+        return self._stop.is_set() or broker_stopping
 
-        elif msg_type == Gst.MessageType.ERROR:
-            err, debug = message.parse_error()
-            self.logger.error(f"[Stream {stream_id}] ERROR: {err}, {debug}")
-
-            if stream_id < len(self.pipelines):
-                self.pipelines[stream_id].set_state(Gst.State.NULL)
-
-            if hasattr(self, "stop_event"):
-                self.stop_event.set()
-
-
-    def build_pipeline(self, src_type, src_id, width, height, framerate, fmt):
-        fr = f"{framerate}/1"
-
-        if src_type == "csi":
-            return f"""
-            ( libcamerasrc !
-              video/x-raw,format=NV12,width={width},height={height},framerate={fr} !
-              queue !
-              videoconvert !
-              queue !
-              x264enc tune=zerolatency speed-preset=ultrafast key-int-max=15 bframes=0 bitrate=4000 !
-              rtph264pay name=pay0 pt=96 config-interval=1 )
-            """
-
-        elif src_type == "usb":
-
-            if fmt == "h264":
-                return f"""
-                ( v4l2src device={src_id} io-mode=2 !
-                  video/x-h264,stream-format=byte-stream,alignment=au !
-                  h264parse config-interval=1 !
-                  rtph264pay name=pay0 pt=96 config-interval=1 )
-                """
-
-            elif fmt == "mjpeg":
-                return f"""
-                ( v4l2src device={src_id} is-live=true do-timestamp=true !
-                  image/jpeg,width={width},height={height},framerate={fr} !
-                  jpegdec !
-                  videoconvert !
-                  x264enc tune=zerolatency speed-preset=ultrafast bitrate=2000 key-int-max=30 bframes=0 !
-                  rtph264pay name=pay0 pt=96 config-interval=1 )
-                """
-
-            else:
-                raise ValueError(f"[PIPELINE] Unsupported format: {fmt}")
-
-        else:
-            raise ValueError(f"Unknown source type: {src_type}")
-
-
-    def get_device_format(self, dev):
-        try:
-            out = subprocess.check_output(
-                ["v4l2-ctl", "-d", dev, "--all"],
-                stderr=subprocess.DEVNULL
-            ).decode()
-
-            if "Pixel Format      : 'H264'" in out:
-                return "h264"
-            elif "Pixel Format      : 'MJPG'" in out:
-                return "mjpeg"
-        except:
-            pass
-
-        return "unknown"
-
-
-    def discover_usb_devices(self):
-        base_cmd = Path("/sys/class/video4linux")
-
-        devices = []
-        seen = set()
-
-        for node in base_cmd.glob("video*"):
-            dev = f"/dev/{node.name}"
-
-            if dev in seen:
+    def _warn_about_missing_cameras(self):
+        for camera in self.config["cameras"]:
+            if "device_id" not in camera or os.path.exists(camera["device_id"]):
                 continue
-            seen.add(dev)
+            try:
+                found = sorted(p.name for p in V4L_BY_PATH_DIR.iterdir())
+            except OSError:
+                found = []
+            self.logger.warning(
+                "Video: %s: camera %s isn't plugged in (or %s has the wrong "
+                "device_id). It will stream once it's there. Video devices by USB "
+                "port: %s",
+                camera["name"],
+                camera["device_id"],
+                self.config_path.name,
+                ", ".join(found) or "none",
+            )
 
-            name = self.get_v4l2_name(dev)
+    def _run(self):
+        """Keep the RTSP server running until close()."""
+        delay = RESTART_DELAY_MIN_S
+        while not self._stopping():
+            started = time.monotonic()
+            exit_code = self._run_server_once()
+            if self._stopping():
+                break
+            if time.monotonic() - started >= HEALTHY_RUN_S:
+                delay = RESTART_DELAY_MIN_S
+            if exit_code is not None:
+                self.logger.error(
+                    "Video: RTSP server stopped (exit code %s), restarting in %.0f s",
+                    exit_code,
+                    delay,
+                )
+            if self._stop.wait(delay):
+                break
+            delay = min(delay * 2, RESTART_DELAY_MAX_S)
 
-            # HARD FILTER: ignore Pi internal pipelines
-            if self.is_internal_device(name, dev):
-                continue
-
-            if not self.is_real_capture_device(dev):
-                continue
-            fmt = self.get_device_format(dev)
-            if fmt in ("h264","mjpeg"):
-                devices.append({
-                    "device_id": dev,
-                    "name": name,
-                    "format": self.get_device_format(dev)
-                })
-
-        return devices
-
-
-    def is_internal_device(self, name, dev):
-        blacklist = [
-            "rp1-cfe",
-            "pispbe",
-            "rpi-hevc-dec",
-            "rpi-jpeg-dec",
-            "bcm2835-codec",
-            "encoder",
-            "decoder"
+    def _run_server_once(self):
+        """Run the server until it exits. Returns its exit code, or None if it
+        couldn't be started."""
+        python = self.config["streaming"]["python"]
+        command = [
+            python,
+            "-I",
+            str(SERVER_SCRIPT),
+            "--watch-stdin",
+            "--config-json",
+            json.dumps(server_config(self.config)),
         ]
-
-        return any(x in name for x in blacklist) or any(x in dev for x in blacklist)
-
-
-    def get_v4l2_name(self, dev):
         try:
-            out = subprocess.check_output(
-                ["v4l2-ctl", "-d", dev, "--info"],
-                stderr=subprocess.DEVNULL
-            ).decode()
+            process = subprocess.Popen(
+                command,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                bufsize=1,
+                # Its own process group, so Ctrl+C in the broker's terminal
+                # reaches only the broker, which then stops it with close().
+                start_new_session=True,
+            )
+        except OSError as e:
+            self.logger.error(
+                "Video: can't start the RTSP server with %s: %s. Set "
+                '"streaming": {"python": ...} in %s to a Python that has '
+                "GStreamer's bindings.",
+                python,
+                e,
+                self.config_path.name,
+            )
+            return None
+        with self._lock:
+            self._process = process
+        if self._stop.is_set():  # close() was called while it was starting
+            self._stop_server()
+        try:
+            for line in process.stdout:
+                self._log_server_line(line)
+            return process.wait()
+        finally:
+            with self._lock:
+                self._process = None
+            process.stdout.close()
+            try:
+                process.stdin.close()
+            except (OSError, ValueError):  # already closed by close()
+                pass
 
-            for line in out.splitlines():
-                if "Card type" in line:
-                    return line.split(":", 1)[1].strip()
-        except:
+    def _log_server_line(self, line):
+        line = line.rstrip()
+        if not line:
+            return
+        level_name, separator, message = line.partition("|")
+        level = LOG_LEVELS.get(level_name) if separator else None
+        if level is None:  # not one of the server's own lines, e.g. a traceback
+            level, message = logging.WARNING, line
+        self.logger.log(level, "Video: %s", message)
+
+    def _stop_server(self):
+        with self._lock:
+            process = self._process
+        if process is None or process.poll() is not None:
+            return
+        # Closing its stdin tells the server to stop. It also stops on its own
+        # when the broker dies, because the pipe closes then too.
+        try:
+            process.stdin.close()
+        except (OSError, ValueError):  # already closed by the other thread
             pass
-
-        return "unknown"
-
-
-    def discover_csi(self):
         try:
-            out = subprocess.check_output(
-                ["rpicam-hello", "--list-cameras"]
-            ).decode()
-            return "imx" in out  # simple heuristic
-        except:
-            return False
-
-
-    def is_real_capture_device(self, dev):
+            process.wait(timeout=STOP_TIMEOUT_S)
+            return
+        except subprocess.TimeoutExpired:
+            self.logger.warning("Video: RTSP server didn't stop, terminating it")
+        process.terminate()
         try:
-            out = subprocess.check_output(
-                ["v4l2-ctl", "-d", dev, "--all"],
-                stderr=subprocess.DEVNULL
-            ).decode()
-
-            caps_ok = "Video Capture" in out
-            return caps_ok
-
-        except:
-            return False
+            process.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
 
 
-    def discover_sources(self):
-        sources = []
+def main(argv=None):
+    """Run the handler on its own, without the broker: for bench tests."""
+    parser = argparse.ArgumentParser(
+        description="Stream the ROV's USB cameras over RTSP until Ctrl+C."
+    )
+    parser.add_argument(
+        "--config",
+        default=str(DEFAULT_CONFIG_PATH),
+        help="cameras.json to use (default: the one next to this file)",
+    )
+    parser.add_argument("--debug", action="store_true", help="log more detail")
+    args = parser.parse_args(argv)
+    logging.basicConfig(
+        level=logging.DEBUG if args.debug else logging.INFO,
+        format="%(asctime)s %(levelname)s %(message)s",
+    )
+    handler = HardwareVideoHandler(
+        logging.getLogger("hardware_video"), config_path=args.config
+    )
+    stop_event = threading.Event()
+    handler.start(stop_event)
+    try:
+        while True:
+            time.sleep(1)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        stop_event.set()
+        handler.close()
+    return 0
 
-        hardware = {
-            "csi": self.discover_csi(),
-            "usb": self.discover_usb_devices()
-        }
 
-        # CSI (config-driven)
-        if hardware["csi"]:
-            if "csi_0" in self.source_config:
-                cfg = dict(self.source_config["csi_0"])
-                sources.append(("csi_0", cfg))
-                self.logger.info("[DISCOVERY] CSI camera matched to config")
-        else:
-            self.logger.warning("[DISCOVERY] No CSI camera found")
-
-        # USB (config-driven binding)
-        usb_devices = hardware["usb"]
-        usb_devices.sort(key=lambda d: 0 if d["format"] == "h264" else 1)
-
-        usb_index = 0
-        for name, cfg in self.source_config.items():
-
-            if cfg["type"] != "usb":
-                continue
-
-            if usb_index >= len(usb_devices):
-                self.logger.warning(f"[DISCOVERY] No USB device for {name}")
-                continue
-
-            dev = usb_devices[usb_index]
-            usb_index += 1
-
-            cfg = dict(cfg)
-            cfg["device_id"] = dev["device_id"]
-            cfg["format"] = dev["format"]
-
-            sources.append((name, cfg))
-
-            self.logger.info(f"[DISCOVERY] USB matched: {dev['device_id']} -> {name}")
-
-        return sources
+if __name__ == "__main__":
+    raise SystemExit(main())
