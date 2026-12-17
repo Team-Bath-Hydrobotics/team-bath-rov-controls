@@ -13,6 +13,7 @@ CAMERA_PACKAGES=(
     gstreamer1.0-tools
     gstreamer1.0-plugins-base
     gstreamer1.0-plugins-good
+    gstreamer1.0-plugins-bad
     gstreamer1.0-plugins-ugly
     gstreamer1.0-libcamera
     v4l-utils
@@ -106,6 +107,7 @@ print("PyGObject and GStreamer bindings are available")
 PYTHON_CHECK
 
 gst-inspect-1.0 libcamerasrc >/dev/null
+gst-inspect-1.0 h264parse >/dev/null
 v4l2-ctl --version >/dev/null
 echo "Camera system dependencies installed successfully."
 REMOTE_SCRIPT
